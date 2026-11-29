@@ -23,7 +23,10 @@ not the generated hash. Usernames are case-sensitive.
 
 The API issues `Salonexa.SuperAdmin`, a secure HTTP-only cookie using a separate
 authentication scheme and the existing persisted data-protection key ring. It has
-an absolute eight-hour lifetime. Every request revalidates the configured account
+a persistent 365-day lifetime that use renews (Salonexa admin API; the older customer
+API copy keeps eight hours), so the application owner stays signed in until signing
+out. Signing out clears only that device; changing the password or deactivating the
+account revokes every ticket. Every request revalidates the configured account
 and credential version. Updating/removing configuration revokes existing tickets;
 restart for environment-variable changes. The API requires HTTPS and uses the
 existing CORS origin allowlist. Browser mutations require `X-Salonexa-Request: 1`.
@@ -36,13 +39,15 @@ Endpoints:
 | POST | `/api/SuperAdmin/login` | Configured application-owner credentials |
 | POST | `/api/SuperAdmin/logout` | Clear the super admin cookie |
 | GET | `/api/SuperAdmin/session` | Validate and return the current display identity |
+| POST | `/api/SuperAdmin/change-password` | JSON: `currentPassword`, `newPassword` (12–256 characters) and `confirmPassword`. Signs out and revokes every earlier ticket. Five attempts per minute per remote IP (Salonexa admin API only) |
 | GET | `/api/SuperAdmin/dashboard?fromDate=YYYY-MM-DD&toDate=YYYY-MM-DD` | Platform counts, date-range totals, seven-day bookings and latest 50 audit events |
 | GET | `/api/SuperAdmin/salons?search=&status=all&page=1` | Salon directory, 20 per page; status is all, pending, visible, rejected or inactive |
 | PUT | `/api/SuperAdmin/salons/{id}/visibility` | JSON: `isVisibleToCustomers` and `expectedVisible` booleans |
 | POST | `/api/SuperAdmin/salons/{id}/reject` | Reject a hidden salon (Salonexa admin API only) |
 
 Rejecting sets `SalonMaster.RejectedUtc`. The salon stays hidden, leaves the
-pending filter and the awaiting-approval count, and gets an audit row marked
+pending filter, the all-salons list and the awaiting-approval count (it is listed only
+under the rejected filter), and gets an audit row marked
 `IsRejection`. Nothing is deleted and owner access is unchanged. Approving clears
 the rejection. A visible salon cannot be rejected. Run the updated
 `SuperAdminDashboard.sql` before publishing the admin API. The new result columns

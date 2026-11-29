@@ -18,6 +18,18 @@ public sealed class SuperAdminLogin
     [Required, StringLength(256)] public string Password { get; set; } = "";
 }
 
+// Same length rule as the tools that create super admin accounts.
+public sealed class SuperAdminPasswordChange
+{
+    [Required, StringLength(256)] public string CurrentPassword { get; set; } = "";
+    [Required, StringLength(256, MinimumLength = 12, ErrorMessage = "Use 12 to 256 characters for the new password.")]
+    public string NewPassword { get; set; } = "";
+    [Required, Compare(nameof(NewPassword), ErrorMessage = "The new passwords do not match.")]
+    public string ConfirmPassword { get; set; } = "";
+}
+
+public enum SuperAdminPasswordResult { Changed, IncorrectPassword, Unchanged, AccountChanged }
+
 public sealed record SuperAdminSignIn(SuperAdminSession Session, string Stamp);
 
 // Accounts live only in dbo.SuperAdmin. Salon registration never grants this role.
@@ -38,14 +50,34 @@ public sealed class SuperAdminAuthentication(ISuperAdminAccountStore accounts)
     {
         var account = await accounts.FindByUserNameAsync(request.UserName.Trim(), cancellationToken);
         if (!CanSignIn(account)) return null;
-        try
-        {
-            if (new PasswordHasher<string>().VerifyHashedPassword(account!.UserName, account.PasswordHash, request.Password)
-                == PasswordVerificationResult.Failed) return null;
-        }
-        catch (FormatException) { return null; }
+        if (!Verify(account!, request.Password)) return null;
         if (!await accounts.MarkLoginAsync(account!, cancellationToken)) return null;
         return new(SessionFor(account!), StampFor(account!));
+    }
+
+    private static bool Verify(SuperAdminAccount account, string password)
+    {
+        try
+        {
+            return new PasswordHasher<string>().VerifyHashedPassword(account.UserName, account.PasswordHash, password)
+                != PasswordVerificationResult.Failed;
+        }
+        catch (FormatException) { return false; }
+    }
+
+    // The new hash changes the sign-in stamp, so every ticket issued before it stops working.
+    public async Task<SuperAdminPasswordResult> ChangePasswordAsync(Guid superAdminId, SuperAdminPasswordChange request,
+        CancellationToken cancellationToken)
+    {
+        var account = await accounts.FindByIdAsync(superAdminId, cancellationToken);
+        if (!CanSignIn(account)) return SuperAdminPasswordResult.AccountChanged;
+        if (!Verify(account!, request.CurrentPassword)) return SuperAdminPasswordResult.IncorrectPassword;
+        if (string.IsNullOrWhiteSpace(request.NewPassword)
+            || string.Equals(request.CurrentPassword, request.NewPassword, StringComparison.Ordinal))
+            return SuperAdminPasswordResult.Unchanged;
+        var passwordHash = new PasswordHasher<string>().HashPassword(account!.UserName, request.NewPassword);
+        return await accounts.ChangePasswordAsync(account, passwordHash, cancellationToken)
+            ? SuperAdminPasswordResult.Changed : SuperAdminPasswordResult.AccountChanged;
     }
 
     public async Task<SuperAdminSession?> ValidateAsync(ClaimsPrincipal? principal, CancellationToken cancellationToken)
@@ -70,8 +102,10 @@ public sealed class SuperAdminAuthentication(ISuperAdminAccountStore accounts)
             options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
             options.Cookie.SameSite = SameSiteMode.None;
             options.Cookie.Path = "/";
-            options.ExpireTimeSpan = TimeSpan.FromHours(8);
-            options.SlidingExpiration = false;
+            // The application owner stays signed in until signing out. Use renews the ticket. Every request still
+            // rechecks the account, so changing the password or deactivating the account ends all sessions.
+            options.ExpireTimeSpan = TimeSpan.FromDays(365);
+            options.SlidingExpiration = true;
             options.Events.OnRedirectToLogin = context => { context.Response.StatusCode = 401; return Task.CompletedTask; };
             options.Events.OnRedirectToAccessDenied = context => { context.Response.StatusCode = 403; return Task.CompletedTask; };
             options.Events.OnValidatePrincipal = async context =>
@@ -90,6 +124,10 @@ public sealed class SuperAdminAuthentication(ISuperAdminAccountStore accounts)
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
             options.AddPolicy("super-admin-login", context => RateLimitPartition.GetFixedWindowLimiter(
+                context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new FixedWindowRateLimiterOptions
+                { PermitLimit = 5, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+            // Separate from sign-in, so mistyping here does not block signing in again afterwards.
+            options.AddPolicy("super-admin-password", context => RateLimitPartition.GetFixedWindowLimiter(
                 context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new FixedWindowRateLimiterOptions
                 { PermitLimit = 5, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
         });

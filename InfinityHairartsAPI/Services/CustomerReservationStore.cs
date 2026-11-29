@@ -243,7 +243,7 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 	/// What the offer would be right now. With <paramref name="forCurrentBooking"/> it prices the booking
 	/// waiting for confirmation; otherwise it answers for the chosen salon, or for the customer in general.
 	/// </summary>
-	public BookingOfferQuote QuoteOffer(Guid customer, Guid bill, Guid? salon, bool forCurrentBooking)
+	public BookingOfferQuote QuoteOffer(Guid customer, Guid bill, Guid? salon, bool forCurrentBooking, string? deviceId = null)
 	{
 		using SqlConnection db = Open();
 		var secret = configuration[BookingOffers.NumberKeySetting];
@@ -253,7 +253,7 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 		}
 		if (!forCurrentBooking)
 		{
-			return BookingOffers.Quote(db, null, secret, customer, salon, null, null).Quote;
+			return BookingOffers.Quote(db, null, secret, customer, salon, null, null, deviceId).Quote;
 		}
 		using SqlTransaction tx = db.BeginTransaction(IsolationLevel.ReadCommitted);
 		ReservationDraft? draft = ReadDraft(db, tx, customer);
@@ -270,12 +270,13 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 			}, tx);
 		}
 		BookingOfferQuote quote = BookingOffers.Quote(db, tx, secret, customer, draft.SalonMasterID, draft.BookingDate,
-			BillAmount(db, tx, customer, bill)).Quote;
+			BillAmount(db, tx, customer, bill), deviceId).Quote;
 		tx.Commit();
 		return quote;
 	}
 
-	public ReservationReply Checkout(Guid customer, Guid bill, AppoinmentModal.ReviewTimeSelectionRequest? request)
+	public ReservationReply Checkout(Guid customer, Guid bill, AppoinmentModal.ReviewTimeSelectionRequest? request,
+		string? deviceId = null)
 	{
 		SqlConnection db = Open();
 		SqlTransaction tx;
@@ -336,7 +337,7 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 				{
 					offerAmount = BillAmount(db, tx, customer, bill);
 					(offer, offerKey) = BookingOffers.Quote(db, tx, configuration[BookingOffers.NumberKeySetting], customer,
-						reservationDraft.SalonMasterID, reservationDraft.BookingDate, offerAmount);
+						reservationDraft.SalonMasterID, reservationDraft.BookingDate, offerAmount, deviceId);
 					if (reservationDraft.SalonMasterID is null || !offer.IsAvailable || offer.Discount != shownDiscount)
 					{
 						return Finish("Offer Changed");
@@ -373,6 +374,12 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 						amount = offerAmount,
 						discount = offer.Discount
 					}, tx);
+				}
+				// A booking at the normal price counts too: after the visit, this phone has had its first booking.
+				if (BookingOffers.DeviceKey(configuration[BookingOffers.NumberKeySetting], deviceId) is { } deviceKey
+					&& BookingOffers.IsDeviceRuleInstalled(db, tx))
+				{
+					BookingOffers.RememberDevice(db, tx, deviceKey, customer);
 				}
 				// Preserve this project's cart cleanup, within the confirmation transaction.
 				db.Execute("dbo.deleteClientSideCartItemsByBill", new

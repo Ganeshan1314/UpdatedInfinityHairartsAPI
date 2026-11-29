@@ -49,7 +49,8 @@ try
     await db.OpenAsync();
     await db.ExecuteAsync("""
         CREATE TABLE dbo.SalonMaster(SalonMasterID uniqueidentifier PRIMARY KEY, SalonName nvarchar(200) NOT NULL,
-            ContactNumber nvarchar(20) NULL, IsActive bit NOT NULL);
+            ContactNumber nvarchar(20) NULL, IsActive bit NOT NULL,
+            IsVisibleToCustomers bit NOT NULL DEFAULT 1, RejectedUtc datetime2(0) NULL);
         CREATE TABLE dbo.SalonOwner(SalonOwnerID uniqueidentifier PRIMARY KEY, SalonMasterID uniqueidentifier, IsActive bit);
         CREATE TABLE dbo.TimeAllocation(TimeAllocationID uniqueidentifier PRIMARY KEY, FullTiming time, IsDeleted bit DEFAULT 0, BookingAvailableStatus bit DEFAULT 1);
         CREATE TABLE dbo.CustomerRegistration(CustomerID uniqueidentifier NULL, MobileNo nvarchar(25), FirstName nvarchar(100),
@@ -114,7 +115,7 @@ try
     var salon = Guid.NewGuid(); var otherSalon = Guid.NewGuid(); var outsideSalon = Guid.NewGuid();
     var owner = Guid.NewGuid(); var otherOwner = Guid.NewGuid(); var outsideOwner = Guid.NewGuid();
     await db.ExecuteAsync("""
-        INSERT dbo.SalonMaster VALUES(@salon,N'Joined salon','90000 00001',1),(@otherSalon,N'Second salon',NULL,1),(@outsideSalon,N'Not joined',NULL,1);
+        INSERT dbo.SalonMaster(SalonMasterID, SalonName, ContactNumber, IsActive) VALUES(@salon,N'Joined salon','90000 00001',1),(@otherSalon,N'Second salon',NULL,1),(@outsideSalon,N'Not joined',NULL,1);
         INSERT dbo.SalonOwner VALUES(@owner,@salon,1),(@otherOwner,@otherSalon,1),(@outsideOwner,@outsideSalon,1);
         """, new { salon, otherSalon, outsideSalon, owner, otherOwner, outsideOwner });
     var slots = Enumerable.Range(0, 60).Select(_ => Guid.NewGuid()).ToArray();
@@ -146,9 +147,12 @@ try
     if (date.DayOfWeek == DayOfWeek.Friday) date = date.AddDays(1);
     var nextSlot = 0; var nextMobile = 6000000000L;
 
-    async Task<Guid> Customer(string? mobile = null)
+    // Each test customer has a phone of their own unless a test shares one.
+    var phones = new Dictionary<Guid, string?>(); var nextPhone = 0;
+    async Task<Guid> Customer(string? mobile = null, string? phone = null)
     {
         var id = Guid.NewGuid();
+        phones[id] = phone ?? $"android:test-phone-{++nextPhone:D4}";
         await db.ExecuteAsync("INSERT dbo.CustomerRegistration(CustomerID,MobileNo,FirstName,IsDeleted) VALUES(@id,@mobile,N'Test',0)",
             new { id, mobile = mobile ?? (++nextMobile).ToString() });
         return id;
@@ -172,9 +176,10 @@ try
         TimeAllocationIDs = [p.Slot], OfferDiscount = discount
     };
     string Confirm(Pending p, decimal? discount, CustomerReservationStore? store = null) =>
-        (store ?? reservations).Checkout(p.Customer, p.Bill, RequestFor(p, discount)).Item1;
-    BookingOfferQuote Review(Pending p) => reservations.QuoteOffer(p.Customer, p.Bill, null, true);
-    BookingOfferQuote General(Guid customer, Guid? where = null) => reservations.QuoteOffer(customer, Guid.Empty, where, false);
+        (store ?? reservations).Checkout(p.Customer, p.Bill, RequestFor(p, discount), phones[p.Customer]).Item1;
+    BookingOfferQuote Review(Pending p) => reservations.QuoteOffer(p.Customer, p.Bill, null, true, phones[p.Customer]);
+    BookingOfferQuote General(Guid customer, Guid? where = null) =>
+        reservations.QuoteOffer(customer, Guid.Empty, where, false, phones[customer]);
     Task<int> Status(Pending p) => db.QuerySingleAsync<int>("SELECT BookingStatusMasterID FROM dbo.SeatBookingDetails WHERE SeatBookingDetailsID=@Booking", p);
     Task<int> Bills(Pending p) => db.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.HairCut_Item_Bill_Master WHERE UniqueBillID=@Bill", p);
     Task<string?> State(Pending p) => db.QuerySingleOrDefaultAsync<string?>(
@@ -317,7 +322,7 @@ try
     var noKey = new CustomerReservationStore(Config(null));
     var shortKey = new CustomerReservationStore(Config("too-short"));
     var keyless = await Draft(await Customer(), salon);
-    Check(noKey.QuoteOffer(keyless.Customer, keyless.Bill, null, true).Reason == "Off" && Confirm(keyless, 50, shortKey) == "Offer Changed"
+    Check(noKey.QuoteOffer(keyless.Customer, keyless.Bill, null, true, phones[keyless.Customer]).Reason == "Off" && Confirm(keyless, 50, shortKey) == "Offer Changed"
         && Confirm(keyless, null, noKey) == "Success", "Without a long server secret there is no offer, and booking still works");
 
     // ----- Amount rules. -----
@@ -405,6 +410,12 @@ try
         "A claim must be approved before it is marked paid");
     await admin.Review(firstDraft.Booking, "Approve", null, "Called the customer", "tester", default);
     Check(await SqlError(() => admin.Review(firstDraft.Booking, "Paid", "  ", null, "tester", default)) == 50062, "Paid needs a payment reference");
+    await admin.SetSalon(salon, false, "tester", default);
+    await Rejected(salon, true);
+    Check((await admin.GetSalons("", 1, default)).Items.Any(s => s.SalonMasterID == salon && !s.IsParticipating && s.ToPayAmount > 0),
+        "A rejected salon you still owe stays listed after leaving the offer");
+    await Rejected(salon, false);
+    await admin.SetSalon(salon, true, "tester", default);
     await admin.Review(firstDraft.Booking, "Paid", "UPI-1234", null, "tester", default);
     var paid = await admin.GetSettings(default);
     Check(paid.PaidCount == 1 && paid.PaidAmount == 50 && (await admin.GetClaims("Paid", 1, default)).Items.Single().PaymentReference == "UPI-1234"
@@ -431,6 +442,101 @@ try
     var joined = salons.Items.Single(s => s.SalonMasterID == salon);
     Check(joined.PaidAmount == 50 && joined.ToPayAmount == 0 && joined.ToCheckAmount == 0,
         "Each salon shows what is waiting to be checked, owed and repaid");
+
+    // ----- Rejected salons leave the offer list unless there is still something to do. -----
+    async Task Rejected(Guid id, bool rejected) => await db.ExecuteAsync(
+        "UPDATE dbo.SalonMaster SET IsVisibleToCustomers=@visible, RejectedUtc=CASE WHEN @rejected=1 THEN SYSUTCDATETIME() END WHERE SalonMasterID=@id",
+        new { id, rejected, visible = !rejected });
+    var outsider = salons.Items.Last().SalonMasterID;
+    await Rejected(outsider, true);
+    var withoutRejected = await admin.GetSalons("", 1, default);
+    Check(withoutRejected.Total == 2 && withoutRejected.Items.All(s => s.SalonMasterID != outsider),
+        "A rejected salon that is not in the offer is not listed or counted");
+    await admin.SetSalon(outsider, true, "tester", default);
+    Check((await admin.GetSalons("", 1, default)).Items.Any(s => s.SalonMasterID == outsider && s.IsParticipating),
+        "A rejected salon that still takes part stays listed so it can be removed");
+    await admin.SetSalon(outsider, false, "tester", default);
+    Check((await admin.GetSalons("", 1, default)).Total == 2, "Once removed, the rejected salon leaves the list");
+    await Rejected(outsider, false);
+
+    // ----- One offer for each phone, whatever number signs in. -----
+    await Save();
+    const string sharedPhone = "android:9f3a1c5e7b2d4a60";
+    var numberA = await Customer(phone: sharedPhone);
+    var draftA = await Draft(numberA, salon);
+    Check(Confirm(draftA, 50) == "Success", "Number A takes the offer on a phone");
+    var numberB = await Customer(phone: sharedPhone);
+    var draftB = await Draft(numberB, salon);
+    Check(General(numberB).Reason == "AlreadyHeld" && Review(draftB).Reason == "AlreadyHeld" && Confirm(draftB, 50) == "Offer Changed"
+        && await Status(draftB) == 1, "While number A holds the offer, number B on the same phone gets none");
+    await MoveTo(draftA, 1);
+    await Scan(draftA);
+    Check(General(numberB).Reason == "NotNewCustomer" && Review(draftB).Reason == "NotNewCustomer" && Confirm(draftB, null) == "Success"
+        && await State(draftB) is null, "After number A's visit, number B gets no offer on that phone but books normally");
+    Check(General(await Customer(phone: "ios:6A1F0C2E-9B7D-4E35-A1C4-2F8B5D90E713")).IsAvailable, "A different phone is not affected");
+    await db.ExecuteAsync("UPDATE dbo.CustomerRegistration SET MobileNo=N'', IsDeleted=1 WHERE CustomerID=@numberA", new { numberA });
+    Check(General(await Customer(phone: sharedPhone)).Reason == "NotNewCustomer",
+        "Deleting the account does not give the phone another offer");
+    Check(General(await Customer(phone: " ANDROID:9F3A1C5E7B2D4A60 ")).Reason == "NotNewCustomer",
+        "The same phone ID is recognised whatever its letter case");
+
+    const string missedPhone = "android:1111aaaa2222bbbb";
+    var missedA = await Draft(await Customer(phone: missedPhone), salon);
+    Check(Confirm(missedA, 50) == "Success", "Another phone takes the offer");
+    await MoveTo(missedA, 2);
+    Check(General(await Customer(phone: missedPhone)).IsAvailable, "After a missed visit, the phone can get the offer again");
+
+    // An existing customer who booked with an older app, then opens the new one on their phone.
+    var longTime = await Customer();
+    var theirPhone = phones[longTime];
+    phones[longTime] = null;
+    var oldVisit = await Draft(longTime, salon);
+    Check(Confirm(oldVisit, null) == "Success", "An existing customer books with an app that names no phone");
+    await MoveTo(oldVisit, 1);
+    await Scan(oldVisit);
+    phones[longTime] = theirPhone;
+    Check(General(longTime).Reason == "NotNewCustomer" && General(await Customer(phone: theirPhone)).Reason == "NotNewCustomer",
+        "Once they open the new app, their phone counts their earlier visit for any other number");
+
+    const string normalPricePhone = "android:3333cccc4444dddd";
+    var payer = await Customer(phone: normalPricePhone);
+    var paidInFull = await Draft(payer, salon);
+    Check(Confirm(paidInFull, null) == "Success" && await db.QuerySingleAsync<int>(
+        "SELECT COUNT(*) FROM dbo.BookingOfferDevice WHERE CustomerID=@payer", new { payer }) == 1,
+        "A booking at the normal price also records the phone");
+    await MoveTo(paidInFull, 1);
+    await Scan(paidInFull);
+    Check(General(await Customer(phone: normalPricePhone)).Reason == "NotNewCustomer",
+        "A visit paid in full counts as that phone's first booking");
+
+    foreach (var unusable in new string?[] { null, "", "short", "android:<script>alert(1)</script>", new string('a', 101) })
+    {
+        var someone = await Customer();
+        phones[someone] = unusable;
+        Check(General(someone).Reason == "NoDevice", $"No offer without a usable phone ID ({unusable?.Length.ToString() ?? "none"} characters)");
+    }
+    var website = await Customer();
+    phones[website] = null;
+    var websiteDraft = await Draft(website, salon);
+    Check(Confirm(websiteDraft, 50) == "Offer Changed" && Confirm(websiteDraft, null) == "Success",
+        "Without a phone ID the discount is refused and normal booking works");
+
+    var phoneKey = BookingOffers.DeviceKey(secret, sharedPhone)!;
+    Check(await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.BookingOfferDevice WHERE DeviceKey=@phoneKey", new { phoneKey }) >= 2
+        && await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.BookingOfferDevice WHERE DATALENGTH(DeviceKey)<>32") == 0
+        && !phoneKey.SequenceEqual(BookingOffers.DeviceKey(secret + "x", sharedPhone)!)
+        && BookingOffers.DeviceKey("too-short", sharedPhone) is null,
+        "Only a keyed code of the phone ID is stored");
+
+    var olderApi = await db.QuerySingleAsync<string>("dbo.QuoteBookingOffer",
+        new { CustomerID = await Customer(), CustomerKey = BookingOffers.CustomerKey(secret, "6000000001") },
+        commandType: System.Data.CommandType.StoredProcedure);
+    Check(olderApi == "NoDevice", "With the new script and an older API, no offer is given");
+    await db.ExecuteAsync("EXEC sp_rename 'dbo.BookingOfferDevice', 'BookingOfferDeviceHidden'");
+    var olderScript = await Draft(await Customer(), salon);
+    Check(Review(olderScript).Reason == "Off" && Confirm(olderScript, 50) == "Offer Changed" && Confirm(olderScript, null) == "Success",
+        "With the new API and an older script, no offer is given and normal booking works");
+    await db.ExecuteAsync("EXEC sp_rename 'dbo.BookingOfferDeviceHidden', 'BookingOfferDevice'");
 
     // ----- Sign-in protection on the new server addresses. -----
     async Task<HttpClient> Start(Action<WebApplicationBuilder> services, Action<WebApplication> pipeline, System.Reflection.Assembly part)
@@ -560,4 +666,6 @@ sealed class FixtureAdmins(Admin.SuperAdminAccount account) : Admin.ISuperAdminA
     public Task<Admin.SuperAdminAccount?> FindByIdAsync(Guid id, CancellationToken cancellationToken) =>
         Task.FromResult<Admin.SuperAdminAccount?>(id == account.SuperAdminID ? account : null);
     public Task<bool> MarkLoginAsync(Admin.SuperAdminAccount signedIn, CancellationToken cancellationToken) => Task.FromResult(true);
+    public Task<bool> ChangePasswordAsync(Admin.SuperAdminAccount signedIn, string passwordHash, CancellationToken cancellationToken) =>
+        Task.FromResult(false);
 }

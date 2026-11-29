@@ -3,6 +3,7 @@
 -- Running this script changes no existing table, procedure or customer data. It adds new tables,
 -- one function and new procedures. The offer is OFF until it is switched on in Super Admin.
 -- Run it on the application database. It can be run again; saved settings and offers are kept.
+-- Run SalonexaAdminAPI/Database/SuperAdminDashboard.sql first: the salon list reads its rejection columns.
 SET XACT_ABORT ON;
 GO
 
@@ -80,6 +81,19 @@ BEGIN
 END;
 GO
 
+-- Which accounts have used which phone, so one phone gets the offer once, whatever number signs in.
+-- DeviceKey is a keyed code of the phone's ID; the ID itself is not stored. Rows are kept after
+-- account deletion, like CustomerKey, so deleting and registering again does not reset the offer.
+IF OBJECT_ID(N'dbo.BookingOfferDevice', N'U') IS NULL
+    CREATE TABLE dbo.BookingOfferDevice
+    (
+        DeviceKey varbinary(32) NOT NULL,
+        CustomerID uniqueidentifier NOT NULL,
+        FirstSeenUtc datetime2(0) NOT NULL CONSTRAINT DF_BookingOfferDevice_FirstSeen DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT PK_BookingOfferDevice PRIMARY KEY (DeviceKey, CustomerID)
+    );
+GO
+
 -- Each offer's state is worked out from the booking and its QR scan, so the existing booking and
 -- scan procedures stay unchanged.
 --   Claim     scanned in time: the offer is used, and the salon may be owed the discount.
@@ -140,13 +154,21 @@ ALTER PROCEDURE dbo.QuoteBookingOffer
     @CustomerKey varbinary(32),
     @SalonID uniqueidentifier = NULL,
     @BookingDate date = NULL,
-    @Amount decimal(10,2) = NULL
+    @Amount decimal(10,2) = NULL,
+    @DeviceKey varbinary(32) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
     -- Confirmations are already one at a time (the reservation lock). Reading this way avoids
     -- holding range locks on whole customer and booking tables when called during a confirmation.
     SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+
+    -- Remembered even while the offer is off, so earlier customers' phones are known when it starts.
+    IF @DeviceKey IS NOT NULL
+        INSERT dbo.BookingOfferDevice(DeviceKey, CustomerID)
+        SELECT @DeviceKey, @CustomerID
+        WHERE NOT EXISTS (SELECT 1 FROM dbo.BookingOfferDevice WITH (UPDLOCK, HOLDLOCK)
+                          WHERE DeviceKey = @DeviceKey AND CustomerID = @CustomerID);
 
     DECLARE @Now datetime2(0) = SYSUTCDATETIME();
     DECLARE @Today date = CONVERT(date, DATEADD(minute, 330, @Now));
@@ -163,7 +185,11 @@ BEGIN
     IF COALESCE(@Enabled, 0) = 0 OR @Launched IS NULL OR @EndDate IS NULL OR @Today > @EndDate
         SET @Reason = N'Off';
 
-    -- Every account that has used this mobile number, including older copies.
+    -- An app that cannot identify its phone (an older app, or the website) gets no offer.
+    IF @Reason = N'Available' AND @DeviceKey IS NULL
+        SET @Reason = N'NoDevice';
+
+    -- Every account that has used this mobile number, including older copies, or this phone.
     DECLARE @Customers TABLE (CustomerID uniqueidentifier PRIMARY KEY);
     IF @Reason = N'Available'
     BEGIN
@@ -173,7 +199,9 @@ BEGIN
         INSERT @Customers(CustomerID)
         SELECT @CustomerID
         UNION
-        SELECT CustomerID FROM dbo.CustomerRegistration WHERE MobileNo = @MobileNo AND CustomerID IS NOT NULL;
+        SELECT CustomerID FROM dbo.CustomerRegistration WHERE MobileNo = @MobileNo AND CustomerID IS NOT NULL
+        UNION
+        SELECT CustomerID FROM dbo.BookingOfferDevice WHERE DeviceKey = @DeviceKey;
 
         IF @MobileNo IS NULL OR @CustomerKey IS NULL
             SET @Reason = N'NotNewCustomer';
@@ -412,11 +440,10 @@ BEGIN
     DECLARE @Today date = CONVERT(date, DATEADD(minute, 330, SYSUTCDATETIME()));
     DECLARE @MonthStart date = DATEADD(day, 1 - DAY(@Today), @Today);
 
-    SELECT COUNT(*) FROM dbo.SalonMaster WHERE SalonName LIKE @Pattern;
-
     SELECT s.SalonMasterID, s.SalonName, s.IsActive,
         IsParticipating = CONVERT(bit, CASE WHEN o.SalonMasterID IS NULL THEN 0 ELSE 1 END),
         totals.UsedThisMonth, totals.ToCheckAmount, totals.ToPayAmount, totals.PaidAmount
+    INTO #Salons
     FROM dbo.SalonMaster s
     LEFT JOIN dbo.BookingOfferSalon o ON o.SalonMasterID = s.SalonMasterID
     OUTER APPLY (
@@ -431,9 +458,17 @@ BEGIN
         WHERE u.SalonMasterID = s.SalonMasterID
     ) totals
     WHERE s.SalonName LIKE @Pattern
+        -- A rejected salon is left out, unless it still takes part (so it can be removed)
+        -- or has money to check or pay.
+        AND (s.IsVisibleToCustomers = 1 OR s.RejectedUtc IS NULL OR o.SalonMasterID IS NOT NULL
+            OR totals.ToCheckAmount > 0 OR totals.ToPayAmount > 0);
+
+    SELECT COUNT(*) FROM #Salons;
+
     -- Salons you owe come first, even after they leave the offer.
-    ORDER BY CASE WHEN totals.ToPayAmount > 0 THEN 0 ELSE 1 END,
-        CASE WHEN o.SalonMasterID IS NULL THEN 1 ELSE 0 END, s.SalonName, s.SalonMasterID
+    SELECT SalonMasterID, SalonName, IsActive, IsParticipating, UsedThisMonth, ToCheckAmount, ToPayAmount, PaidAmount
+    FROM #Salons
+    ORDER BY CASE WHEN ToPayAmount > 0 THEN 0 ELSE 1 END, IsParticipating DESC, SalonName, SalonMasterID
     OFFSET ((CAST(@Page AS bigint) - 1) * @PageSize) ROWS FETCH NEXT @PageSize ROWS ONLY;
 END;
 GO

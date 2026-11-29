@@ -101,7 +101,8 @@ BEGIN
         WHERE SalonMasterID = s.SalonMasterID ORDER BY IsActive DESC, CreatedUtc, SalonOwnerID) o
     WHERE (@Search = N'' OR CHARINDEX(@Search, s.SalonName) > 0 OR CHARINDEX(@Search, l.LocationName) > 0
         OR CHARINDEX(@Search, o.OwnerName) > 0 OR CHARINDEX(@Search, o.EmailAddress) > 0)
-        AND (@Status = 'all' OR (@Status = 'pending' AND s.IsActive = 1 AND s.IsVisibleToCustomers = 0 AND s.RejectedUtc IS NULL)
+        -- Rejected salons are listed only under the 'rejected' filter.
+        AND ((@Status = 'all' AND (s.IsVisibleToCustomers = 1 OR s.RejectedUtc IS NULL)) OR (@Status = 'pending' AND s.IsActive = 1 AND s.IsVisibleToCustomers = 0 AND s.RejectedUtc IS NULL)
             OR (@Status = 'visible' AND s.IsActive = 1 AND s.IsVisibleToCustomers = 1)
             OR (@Status = 'rejected' AND s.IsVisibleToCustomers = 0 AND s.RejectedUtc IS NOT NULL)
             OR (@Status = 'inactive' AND s.IsActive = 0));

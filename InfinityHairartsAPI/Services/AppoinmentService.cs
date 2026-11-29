@@ -1724,6 +1724,10 @@ namespace InfinityHairartsAPI.Services
             return Tuple.Create(Message);
         }
 	/// <summary>The first-booking offer for the signed-in customer. A problem hides the offer; it never blocks booking.</summary>
+	// The phone the mobile app is running on; older apps and the website send none.
+	private string? DeviceId() =>
+		_httpContextAccessor?.HttpContext?.Request.Headers[BookingOffers.DeviceHeader].ToString();
+
 	public BookingOfferQuote? getFirstBookingOffer(Guid? salonMasterID, bool review)
 	{
 		Guid customer = CustomerID();
@@ -1733,7 +1737,7 @@ namespace InfinityHairartsAPI.Services
 		}
 		try
 		{
-			return ReservationStore().QuoteOffer(customer, getSessionvalueUniqueBillID(), salonMasterID, review);
+			return ReservationStore().QuoteOffer(customer, getSessionvalueUniqueBillID(), salonMasterID, review, DeviceId());
 		}
 		catch (Exception ex)
 		{
@@ -1761,7 +1765,7 @@ namespace InfinityHairartsAPI.Services
 		}
 		try
 		{
-			ReservationReply reservationReply = ReservationStore().Checkout(guid, getSessionvalueUniqueBillID(), request);
+			ReservationReply reservationReply = ReservationStore().Checkout(guid, getSessionvalueUniqueBillID(), request, DeviceId());
 			return Tuple.Create(reservationReply.Item1);
 		}
 		catch (Exception ex)

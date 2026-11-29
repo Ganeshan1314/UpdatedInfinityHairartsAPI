@@ -12,6 +12,7 @@ public interface ISuperAdminAccountStore
     Task<SuperAdminAccount?> FindByUserNameAsync(string userName, CancellationToken cancellationToken);
     Task<SuperAdminAccount?> FindByIdAsync(Guid id, CancellationToken cancellationToken);
     Task<bool> MarkLoginAsync(SuperAdminAccount account, CancellationToken cancellationToken);
+    Task<bool> ChangePasswordAsync(SuperAdminAccount account, string passwordHash, CancellationToken cancellationToken);
 }
 
 public sealed class SuperAdminAccountStore(IConfiguration configuration) : ISuperAdminAccountStore
@@ -42,6 +43,18 @@ public sealed class SuperAdminAccountStore(IConfiguration configuration) : ISupe
             WHERE SuperAdminID = @SuperAdminID AND UserName = @UserName AND PasswordHash = @PasswordHash
                 AND Role = 'SuperAdmin' AND IsActive = 1
             """, account, cancellationToken: cancellationToken)) == 1;
+    }
+
+    // Writes only while the verified password is still the stored one, so two changes cannot overwrite each other.
+    public async Task<bool> ChangePasswordAsync(SuperAdminAccount account, string passwordHash, CancellationToken cancellationToken)
+    {
+        await using var connection = Connection();
+        return await connection.ExecuteAsync(new CommandDefinition("""
+            UPDATE dbo.SuperAdmin SET PasswordHash = @passwordHash, UpdatedUtc = SYSUTCDATETIME()
+            WHERE SuperAdminID = @SuperAdminID AND UserName = @UserName AND PasswordHash = @expectedHash
+                AND Role = 'SuperAdmin' AND IsActive = 1
+            """, new { account.SuperAdminID, account.UserName, expectedHash = account.PasswordHash, passwordHash },
+            cancellationToken: cancellationToken)) == 1;
     }
 
     // Used by the local provisioning tool, never exposed through public signup.

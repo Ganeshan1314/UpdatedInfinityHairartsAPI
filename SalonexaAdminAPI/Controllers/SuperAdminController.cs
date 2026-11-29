@@ -25,7 +25,7 @@ public sealed class SuperAdminController(SuperAdminAuthentication authentication
             new Claim(ClaimTypes.Name, account.UserName),
             new Claim(ClaimTypes.Role, SuperAdminAuthentication.Role),
             new Claim(SuperAdminAuthentication.StampClaim, signIn.Stamp)
-        ], SuperAdminAuthentication.Scheme)), new AuthenticationProperties { IsPersistent = false, AllowRefresh = false });
+        ], SuperAdminAuthentication.Scheme)), new AuthenticationProperties { IsPersistent = true, AllowRefresh = true });
         return Ok(account);
     }
 
@@ -37,6 +37,22 @@ public sealed class SuperAdminController(SuperAdminAuthentication authentication
     {
         await HttpContext.SignOutSuperAdminAsync();
         return NoContent();
+    }
+
+    [HttpPost("change-password"), EnableRateLimiting("super-admin-password")]
+    public async Task<IActionResult> ChangePassword(SuperAdminPasswordChange request, CancellationToken cancellationToken)
+    {
+        var result = await authentication.ChangePasswordAsync(
+            Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), request, cancellationToken);
+        // A wrong current password is a 400: a 401 would tell the application that the session ended.
+        if (result == SuperAdminPasswordResult.IncorrectPassword)
+            return BadRequest(new { message = "Your current password is incorrect." });
+        if (result == SuperAdminPasswordResult.Unchanged)
+            return BadRequest(new { message = "Choose a different password." });
+        if (result != SuperAdminPasswordResult.Changed)
+            return Conflict(new { message = "Your account changed during this request. Please sign in again." });
+        await HttpContext.SignOutSuperAdminAsync();
+        return Ok(new { message = "Your password was updated. Please sign in again." });
     }
 
     [HttpGet("dashboard")]
