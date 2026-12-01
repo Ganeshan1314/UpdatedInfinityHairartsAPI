@@ -200,6 +200,68 @@ try
         && await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.SalonBookableTimeDate WHERE SalonMasterID=@dateSalon AND BookingDate=@ownDay", new { dateSalon, ownDay }) == 0,
         "Resetting a date returns it to the daily schedule and removes its own times");
 
+    // ----- Today stays bookable until each time starts; there is no fixed evening cutoff. -----
+    // These use the real India time, so they need room on both sides of now and a day the salons are open.
+    var rightNow = CustomerBookingRules.Now;
+    var today = rightNow.Date;
+    if (today.DayOfWeek == DayOfWeek.Friday || rightNow.TimeOfDay < TimeSpan.FromMinutes(40) || rightNow.TimeOfDay > TimeSpan.FromHours(23))
+        Console.WriteLine($"SKIPPED: same-day time checks (India time {rightNow:dddd HH:mm})");
+    else
+    {
+        var minute = TimeSpan.FromMinutes((int)rightNow.TimeOfDay.TotalMinutes);
+        var passed = Guid.NewGuid(); var soon = Guid.NewGuid(); var later = Guid.NewGuid();
+        await db.ExecuteAsync("""
+            INSERT dbo.TimeAllocation VALUES(@passed,@passedAt,0,1),(@soon,@soonAt,0,1),(@later,@laterAt,0,1);
+            """, new { passed, soon, later, passedAt = minute - TimeSpan.FromMinutes(30),
+                soonAt = minute + TimeSpan.FromMinutes(20), laterAt = minute + TimeSpan.FromMinutes(40) });
+        var daySalon = Guid.NewGuid(); var dayOwner = Guid.NewGuid(); var overSalon = Guid.NewGuid(); var overOwner = Guid.NewGuid();
+        await db.ExecuteAsync("""
+            INSERT dbo.SalonMaster VALUES(@daySalon,1),(@overSalon,1);
+            INSERT dbo.SalonOwner VALUES(@dayOwner,@daySalon,1),(@overOwner,@overSalon,1);
+            """, new { daySalon, dayOwner, overSalon, overOwner });
+        await timings.SaveAsync(dayOwner, daySalon, 0, [passed, soon, later], default);
+        await timings.SaveAsync(overOwner, overSalon, 0, [passed], default);
+        await Task.Delay(TimeSpan.FromSeconds(21)); // the API keeps the list of time slots for 20 seconds
+        string State(IEnumerable<Dictionary<string, object>> rows, Guid id) =>
+            (string)rows.Single(row => (Guid)row["TimeAllocationID"] == id)["EnableDisable"];
+        foreach (var (requested, label) in new[] { ((DateTime?)null, "opening the times"), (today, "choosing today") })
+        {
+            var shown = legacy.getSeatTimeAllocation(requested, daySalon);
+            Check(shown.Item1 == "Success" && (string)shown.Item5[0]["FullDate"] == today.ToString("yyyy-MM-dd")
+                && State(shown.Item2, soon) == "Enable" && State(shown.Item2, later) == "Enable" && State(shown.Item2, passed) == "Disable",
+                $"At India time {rightNow:HH:mm}, {label} shows today with later times open and passed times closed (first date {shown.Item5[0]["FullDate"]})");
+        }
+        var over = legacy.getSeatTimeAllocation(null, overSalon);
+        Check(DateTime.ParseExact((string)over.Item5[0]["FullDate"], "yyyy-MM-dd", null) > today && State(over.Item2, passed) == "Enable",
+            "When every time today has passed, the next open day is offered");
+
+        async Task<(Guid Customer, Guid Booking, ReservationReply Held)> HoldToday(Guid slot)
+        {
+            var who = Guid.NewGuid(); var id = Guid.NewGuid();
+            await db.ExecuteAsync("INSERT dbo.SeatBookingDetails(SeatBookingDetailsID,CustomerID,SalonMasterID,BookingDate,SeatCount,BookingStatusMasterID) VALUES(@id,@who,@daySalon,@today,1,1)", new { id, who, daySalon, today });
+            var reply = reservations.Change(who, new() { SeatBookingDetailsID = id, SalonMasterID = daySalon, TimeAllocationID = slot,
+                ExpectedVersion = 0, BookingDate = today.ToString("yyyy-MM-dd") }, false);
+            return (who, id, reply);
+        }
+        async Task<string> Confirm(Guid who, Guid id, ReservationDraft held)
+        {
+            var billId = Guid.NewGuid();
+            await db.ExecuteAsync("INSERT dbo.HairCut_Item_Bill_Master_Primary(UniqueBillID,SeatBookingDetailsID,CreatedBy) VALUES(@billId,@id,@who); INSERT dbo.HairCut_Item_Customer_Bill_Primary VALUES(@billId,@who);", new { billId, id, who });
+            return reservations.Checkout(who, billId, Review(held)).Item1;
+        }
+        Check((await HoldToday(passed)).Held.Item1 == "Invalid Time", "A time that has already started today cannot be chosen");
+        var first = await HoldToday(soon);
+        Check(first.Held.Item1 == "Success" && await Confirm(first.Customer, first.Booking, first.Held.Draft!) == "Success",
+            "A later time today can be chosen and confirmed");
+        var slow = await HoldToday(later);
+        // Stands in for the clock passing the start time while the customer is still on the review screen.
+        await db.ExecuteAsync("UPDATE dbo.TimeAllocation SET FullTiming=@passedAt WHERE TimeAllocationID=@later",
+            new { later, passedAt = minute - TimeSpan.FromMinutes(5) });
+        var late = await Confirm(slow.Customer, slow.Booking, slow.Held.Draft!);
+        Check(late == "Time Slot Unavailable" && await db.QuerySingleAsync<int>("SELECT BookingStatusMasterID FROM dbo.SeatBookingDetails WHERE SeatBookingDetailsID=@Booking", new { slow.Booking }) == 1,
+            $"A held time that has started cannot be confirmed (was {late})");
+    }
+
     var owners = new FixtureOwners(owner, salon);
     var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [], EnvironmentName = "Development" });
     builder.Logging.ClearProviders(); builder.WebHost.UseUrls("http://127.0.0.1:0"); builder.Configuration.AddConfiguration(config);

@@ -83,6 +83,16 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 	private static bool TimeAllowed(SqlConnection db, SqlTransaction tx, ReservationDraft draft, Guid slot) =>
 		CustomerBookingRules.TryReadDate(draft.BookingDate, out var day) && SalonTimingAvailability.IsTimeAllowed(db, tx, draft.SalonMasterID, slot, day);
 
+	// A time chosen just before it began must not be confirmed afterwards.
+	private static bool HasStarted(SqlConnection db, SqlTransaction tx, ReservationDraft draft, Guid slot)
+	{
+		var now = CustomerBookingRules.Now;
+		if (!CustomerBookingRules.TryReadDate(draft.BookingDate, out var day) || day > now.Date) return false;
+		if (day < now.Date) return true;
+		var value = db.ExecuteScalar<object>("SELECT FullTiming FROM dbo.TimeAllocation WHERE TimeAllocationID=@slot", new { slot }, tx);
+		return CustomerBookingRules.TryReadSlotTime(value, out var startsAt) && startsAt < now.TimeOfDay;
+	}
+
 	private static bool Conflicts(SqlConnection db, SqlTransaction tx, ReservationDraft draft, Guid slot)
 	{
 		return db.ExecuteScalar<int>("SELECT COUNT(*) FROM dbo.CustomerTimeSelection c\nJOIN dbo.SeatBookingDetails s ON s.SeatBookingDetailsID=c.SeatBookingDetailsID\nWHERE c.TimeAllocationID=@slot AND s.BookingDate=@date AND s.SeatBookingDetailsID<>@id\n  AND (s.BookingStatusMasterID=2 OR c.CreatedOn>=DATEADD(MINUTE,-10,GETDATE()) OR EXISTS\n    (SELECT 1 FROM dbo.HairCut_Item_Bill_Master b WHERE b.SeatBookingDetailsID=s.SeatBookingDetailsID\n     AND ISNULL(b.IsDeleted,0)=0));", new
@@ -314,6 +324,7 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 				}
 				if (reservationDraft.Selections.Count != 1
 					|| !TimeAllowed(db, tx, reservationDraft, reservationDraft.Selections[0].Id)
+					|| HasStarted(db, tx, reservationDraft, reservationDraft.Selections[0].Id)
 					|| Conflicts(db, tx, reservationDraft, reservationDraft.Selections[0].Id))
 				{
 					return Finish("Time Slot Unavailable");

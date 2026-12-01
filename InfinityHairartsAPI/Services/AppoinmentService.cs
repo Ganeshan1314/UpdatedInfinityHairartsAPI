@@ -962,8 +962,9 @@ namespace InfinityHairartsAPI.Services
                     bookedColumn.DefaultValue = false;
                     DT.Columns.Add(bookedColumn);
                     TimeSpan currentTime = salonNow.TimeOfDay;
-                    TimeSpan eightOClock = new TimeSpan(18, 01, 0);
-                    if (currentTime > eightOClock || todayDayOftheWeek == "Friday")
+                    // No fixed evening cutoff: each of today's times stays open until it starts, and the
+                    // next day is offered once none is left (below).
+                    if (todayDayOftheWeek == "Friday")
                     {
                         TodayBooking = "Completed";
                         if (tomorrowDayOftheWeek == "Friday")
@@ -1162,7 +1163,7 @@ namespace InfinityHairartsAPI.Services
             DateTime firstDate = salonNow.Date;
             if (DateTime.TryParse(BookingDate, out var effectiveDate))
                 firstDate = effectiveDate.Date;
-            else if (salonNow > salonNow.Date.AddHours(18) || showTomorrowOnly)
+            else if (showTomorrowOnly)
                 firstDate = firstDate.AddDays(1);
             // Offer the next ListedDates bookable dates (Fridays are closed), inside the booking window.
             for (int i = 0; DTdateValues.Rows.Count < CustomerBookingRules.ListedDates; i++)
