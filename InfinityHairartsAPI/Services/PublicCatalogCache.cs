@@ -41,8 +41,17 @@ public static class PublicCatalogCache
         return result;
     }
 
-    public static T GetOrLoad<T>(string key, Func<T> load, Func<T, bool> isSuccessful) where T : class
+    // isWorthKeeping: a successful answer that should not be saved (for example an empty list for
+    // an unknown salon) is returned, and replaces any older saved copy by removing it.
+    public static T GetOrLoad<T>(string key, Func<T> load, Func<T, bool> isSuccessful,
+        Func<T, bool>? isWorthKeeping = null) where T : class
     {
+        void Save(T value)
+        {
+            if (isWorthKeeping is null || isWorthKeeping(value)) Entries[key] = new Entry(value, DateTime.UtcNow);
+            else Entries.TryRemove(key, out _);
+        }
+
         if (Entries.TryGetValue(key, out var entry) && DateTime.UtcNow - entry.LoadedAtUtc < MaxAge)
         {
             if (DateTime.UtcNow - entry.LoadedAtUtc >= SyncFresh && Refreshing.TryAdd(key, 0))
@@ -53,7 +62,7 @@ public static class PublicCatalogCache
                     {
                         var refreshed = load();
                         if (!isSuccessful(refreshed)) return null;
-                        Entries[key] = new Entry(refreshed, DateTime.UtcNow);
+                        Save(refreshed);
                         return refreshed;
                     }
                     catch
@@ -76,7 +85,7 @@ public static class PublicCatalogCache
 
         // Nothing saved yet (first request after a restart): load it directly.
         var result = load();
-        if (isSuccessful(result)) Entries[key] = new Entry(result, DateTime.UtcNow);
+        if (isSuccessful(result)) Save(result);
         return result;
     }
 }

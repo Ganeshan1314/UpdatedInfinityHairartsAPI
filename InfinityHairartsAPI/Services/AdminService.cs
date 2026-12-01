@@ -299,9 +299,15 @@ namespace InfinityHairartsAPI.Services
         }
         // Public catalog: served from memory and refreshed in the background so a slow
         // database does not stall every customer (see PublicCatalogCache).
-        public Tuple<string, List<Dictionary<string, object>>> GetListHairCutTpyes()
-            => PublicCatalogCache.GetOrLoad("services:all", LoadListHairCutTpyes, result => result.Item1 == "Success");
-        private Tuple<string, List<Dictionary<string, object>>> LoadListHairCutTpyes()
+        public Tuple<string, List<Dictionary<string, object>>> GetListHairCutTpyes(Guid? salonMasterID = null)
+        {
+            var salon = salonMasterID == Guid.Empty ? null : salonMasterID;
+            // An empty salon list is not saved, so made-up salon IDs cannot fill the memory cache.
+            return PublicCatalogCache.GetOrLoad(salon is null ? "services:all" : $"services:salon:{salon:N}",
+                () => LoadListHairCutTpyes(salon), result => result.Item1 == "Success",
+                salon is null ? null : result => result.Item2.Count > 0);
+        }
+        private Tuple<string, List<Dictionary<string, object>>> LoadListHairCutTpyes(Guid? salon)
         {
             List<Dictionary<string, object>> ListGetListHairCutTpyes = new List<Dictionary<string, object>>();
             string Message = string.Empty;
@@ -321,11 +327,14 @@ namespace InfinityHairartsAPI.Services
                     try
                     {
                         using (SqlConnection serviceCon = DBConnection())
-                        using (SqlCommand cmd = new SqlCommand("getAllHairCut_Item_List", serviceCon))
-                        using (SqlDataAdapter adp = new SqlDataAdapter(cmd))
                         {
+                            var bySalon = salon.HasValue && SalonServiceRules.IsInstalled(serviceCon);
+                            using SqlCommand cmd = new SqlCommand(
+                                bySalon ? "getSalonHairCut_Item_List" : "getAllHairCut_Item_List", serviceCon);
+                            using SqlDataAdapter adp = new SqlDataAdapter(cmd);
                             cmd.CommandType = CommandType.StoredProcedure;
                             cmd.CommandTimeout = 30;
+                            if (bySalon) cmd.Parameters.Add("@SalonMasterID", SqlDbType.UniqueIdentifier).Value = salon!.Value;
                             DT = new DataTable();
                             adp.Fill(DT);
                         }

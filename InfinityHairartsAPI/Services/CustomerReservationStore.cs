@@ -327,6 +327,12 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 				{
 					return Finish("Cart Empty");
 				}
+				// Every service must still be offered by the salon being booked.
+				if (SalonServiceRules.IsInstalled(db, tx)
+					&& SalonServiceRules.HasUnavailableService(db, tx, bill, customer, reservationDraft.SalonMasterID))
+				{
+					return Finish(SalonServiceRules.ServiceUnavailable);
+				}
 				// First-booking offer: only for an app that showed one. It is checked before anything is
 				// written, under the same exclusive lock as the confirmation, so two bookings cannot both
 				// take the last of the budget. If it no longer matches, nothing is confirmed.

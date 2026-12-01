@@ -251,6 +251,26 @@ namespace InfinityHairartsAPI.Services
             }
             return Tuple.Create(Message, listbookHairCutItemSeat);
         }
+        // True when the booking being prepared has a salon that does not offer this service.
+        // With no booking or salon known yet, confirmation makes the decision.
+        private bool IsOutsideBookingSalon(Guid service, string? customerValue)
+        {
+            var bookingValue = _httpContextAccessor?.HttpContext?.Session?.GetString("SeatBookingDetailsID");
+            if (!Guid.TryParse(customerValue, out var customer) || !Guid.TryParse(bookingValue, out var booking))
+            {
+                return false;
+            }
+            using var db = DBConnection();
+            if (!SalonServiceRules.IsInstalled(db))
+            {
+                return false;
+            }
+            var salon = db.QueryFirstOrDefault<Guid?>(
+                "SELECT SalonMasterID FROM dbo.SeatBookingDetails WHERE SeatBookingDetailsID=@booking AND CustomerID=@customer",
+                new { booking, customer });
+            return salon.HasValue && !SalonServiceRules.IsBookable(db, salon.Value, service);
+        }
+
         public Tuple<string, int, List<Dictionary<string, object>>> AddtoCartHairCutItem(AddtoCartModal modal)
         {
             string Message = string.Empty;
@@ -270,6 +290,12 @@ namespace InfinityHairartsAPI.Services
                 string UniqueCustomerUserBillID = string.Empty;
                 Guid CustomerID = Guid.Empty;
                 var varCustomerID = Convert.ToString(_httpContextAccessor?.HttpContext?.Session?.GetString("CustomerID"));
+
+                // Checked before the cart is touched. Confirmation checks again (CustomerReservationStore).
+                if (IsOutsideBookingSalon(HairCut_Item_ID, varCustomerID))
+                {
+                    return Tuple.Create(SalonServiceRules.ServiceUnavailable, countUniqueBillID, listCartItems);
+                }
 
                 removeClientSideCartItem(modal);
 

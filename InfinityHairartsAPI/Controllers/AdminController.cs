@@ -217,10 +217,12 @@ namespace InfinityHairartsAPI.Controllers
         {
             return Ok(_adminservice.deleteHairCutItemDetails(UniqueItemID, ImageName));
         }
+        // Current apps send the chosen salon. Older installed apps send none and get every service;
+        // the booking checks still stop them booking another salon's service.
         [HttpPost("GetListHairCutTpyes")]
-        public ActionResult GetListHairCutTpyes()
+        public ActionResult GetListHairCutTpyes([FromQuery] Guid? salonMasterID = null)
         {
-            return Ok(_adminservice.GetListHairCutTpyes());
+            return Ok(_adminservice.GetListHairCutTpyes(salonMasterID));
         }
         [HttpPost("getHairCutItemDetails")]
         public ActionResult getHairCutItemDetails(Guid ItemID)
