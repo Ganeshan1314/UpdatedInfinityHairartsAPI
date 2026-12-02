@@ -900,6 +900,7 @@ namespace InfinityHairartsAPI.Services
 
                 Guid CustomerID = Guid.Empty;
                 Guid SeatBookingDetailsID = Guid.Empty;
+                Guid? salonID = null;
                 bool BookingAvailableStatus;
                 string TodayBooking = string.Empty;
                 var allowedTimes = new SalonBookableTimes(new HashSet<Guid>(), new Dictionary<DateTime, HashSet<Guid>>());
@@ -926,7 +927,7 @@ namespace InfinityHairartsAPI.Services
                         SlotCache.Set("slots", cachedSlots, SlotCacheTtl);
                     }
                     DT = cachedSlots.Copy();
-                    var salonID = requestedSalonID ?? con.QueryFirstOrDefault<Guid?>(
+                    salonID = requestedSalonID ?? con.QueryFirstOrDefault<Guid?>(
                         "SELECT TOP(1) SalonMasterID FROM dbo.SeatBookingDetails WHERE CustomerID=@CustomerID ORDER BY CreatedOn DESC,SeatBookingDetailsID",
                         new { CustomerID });
                     var allowedKey = "allowed-by-date:" + salonID;
@@ -1064,8 +1065,9 @@ namespace InfinityHairartsAPI.Services
                         SeatBookingDetailsID = new Guid(DTSeatBookingDetails.Rows[0]["SeatBookingDetailsID"].ToString());
                     }
                 }
-                // Fetch occupied IDs for one day only. Include the customer's
-                // confirmed bookings so clients do not need full booking history.
+                // Fetch occupied IDs for one day at the chosen salon only. Include the
+                // customer's confirmed bookings at any salon, so they cannot choose a
+                // time they already have and apps do not need full booking history.
                 // Match the reservation conflict rules, including billed bookings
                 // and the ten-minute hold, while preserving the editable draft.
                 DataTable LoadOccupiedTimes(DateTime day)
@@ -1078,18 +1080,23 @@ namespace InfinityHairartsAPI.Services
                             FROM dbo.CustomerTimeSelection CT
                             INNER JOIN dbo.SeatBookingDetails SB
                                 ON SB.SeatBookingDetailsID = CT.SeatBookingDetailsID
-                            WHERE SB.BookingDate >= @BookingDate
-                              AND SB.BookingDate < DATEADD(DAY, 1, @BookingDate)
-                              AND (SB.BookingStatusMasterID = 2 OR EXISTS
+                            CROSS APPLY (SELECT CASE WHEN SB.BookingStatusMasterID = 2 OR EXISTS
                                 (SELECT 1 FROM dbo.HairCut_Item_Bill_Master B
                                  WHERE B.SeatBookingDetailsID = SB.SeatBookingDetailsID
-                                   AND ISNULL(B.IsDeleted, 0) = 0)
+                                   AND ISNULL(B.IsDeleted, 0) = 0) THEN 1 ELSE 0 END AS Confirmed) Booking
+                            WHERE SB.BookingDate >= @BookingDate
+                              AND SB.BookingDate < DATEADD(DAY, 1, @BookingDate)
+                              AND (Booking.Confirmed = 1
                                 OR (CT.CreatedOn >= DATEADD(MINUTE, -10, GETDATE())
-                                    AND SB.SeatBookingDetailsID <> @CurrentSeatBookingDetailsID));
+                                    AND SB.SeatBookingDetailsID <> @CurrentSeatBookingDetailsID))
+                              AND (SB.SalonMasterID = @SalonID OR SB.SalonMasterID IS NULL OR @SalonID IS NULL
+                                OR (SB.CustomerID = @CustomerID AND Booking.Confirmed = 1));
                             """, new
                         {
                             BookingDate = day.Date,
-                            CurrentSeatBookingDetailsID = SeatBookingDetailsID
+                            CurrentSeatBookingDetailsID = SeatBookingDetailsID,
+                            SalonID = salonID,
+                            CustomerID
                         }, commandTimeout: 10);
                         table.Load(occupied);
                     }

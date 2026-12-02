@@ -163,6 +163,76 @@ try
     Check((await timings.GetAsync(owner, salon, default)).Slots.Single(t => t.IsAvailable).TimeAllocationID == morning,
         "Rerunning the SQL update preserves saved daily timings");
 
+    // ----- A booked or held time belongs to one salon. -----
+    var salonA = Guid.NewGuid(); var salonB = Guid.NewGuid();
+    foreach (var each in new[] { salonA, salonB })
+    {
+        var itsOwner = Guid.NewGuid();
+        await db.ExecuteAsync("INSERT dbo.SalonMaster VALUES(@each,1); INSERT dbo.SalonOwner VALUES(@itsOwner,@each,1);", new { each, itsOwner });
+        await timings.SaveAsync(itsOwner, each, 0, [morning, unselected, afternoon], default);
+    }
+    async Task<(Guid Customer, Guid Booking, ReservationReply Held)> Hold(Guid salonId, Guid slot, Guid? who = null)
+    {
+        var person = who ?? Guid.NewGuid();
+        // A customer's newest booking is the one being changed.
+        await db.ExecuteAsync("UPDATE dbo.SeatBookingDetails SET CreatedOn=DATEADD(day,-1,CreatedOn) WHERE CustomerID=@person", new { person });
+        var id = await Draft(person, salonId);
+        return (person, id, reservations.Change(person, Selection(id, salonId, slot), false));
+    }
+    async Task<string> Book(Guid person, Guid id, ReservationReply held)
+    {
+        var billId = Guid.NewGuid();
+        await db.ExecuteAsync("INSERT dbo.HairCut_Item_Bill_Master_Primary(UniqueBillID,SeatBookingDetailsID,CreatedBy) VALUES(@billId,@id,@person); INSERT dbo.HairCut_Item_Customer_Bill_Primary VALUES(@billId,@person);", new { billId, id, person });
+        return reservations.Checkout(person, billId, Review(held.Draft!)).Item1;
+    }
+    // What this customer's time screen shows for one time at one salon: "open", "taken" or "not listed".
+    string Shown(Guid person, Guid salonId, Guid slot)
+    {
+        var viewer = new DefaultHttpContext { Session = new FixtureSession() };
+        viewer.Session.SetString("CustomerID", person.ToString());
+        var reply = new AppoinmentService(new HttpContextAccessor { HttpContext = viewer }, config).getSeatTimeAllocation(date, salonId);
+        var row = reply.Item2.SingleOrDefault(r => (Guid)r["TimeAllocationID"] == slot);
+        if (reply.Item1 != "Success" || row is null) return "not listed";
+        return (bool)row["BookedByOtherCustomer"] ? "taken" : (string)row["EnableDisable"] == "Enable" ? "open" : "closed";
+    }
+    var atA = await Hold(salonA, morning);
+    Check(atA.Held.Item1 == "Success" && Shown(Guid.NewGuid(), salonB, morning) == "open" && Shown(Guid.NewGuid(), salonA, morning) == "taken",
+        "A time held at one salon is taken there and stays open at another salon");
+    var atB = await Hold(salonB, morning);
+    Check(atB.Held.Item1 == "Success", "Another customer can hold the same time at a different salon");
+    Check(await Book(atA.Customer, atA.Booking, atA.Held) == "Success" && await Book(atB.Customer, atB.Booking, atB.Held) == "Success",
+        "Both salons can confirm the same time on the same date");
+    Check((await Hold(salonA, morning)).Held.Item1 == "Booked" && (await Hold(salonB, morning)).Held.Item1 == "Booked",
+        "A confirmed time still cannot be booked twice at the same salon");
+    var noonAtA = await Hold(salonA, unselected);
+    Check(await Book(noonAtA.Customer, noonAtA.Booking, noonAtA.Held) == "Success"
+        && Shown(Guid.NewGuid(), salonA, unselected) == "taken" && Shown(Guid.NewGuid(), salonB, unselected) == "open",
+        "A confirmed booking is taken only at its own salon");
+    Check(Shown(noonAtA.Customer, salonB, unselected) == "taken" && Shown(noonAtA.Customer, salonB, afternoon) == "open",
+        "A customer's own booked time is shown as taken at every salon, and their other times stay open");
+    Check((await Hold(salonB, unselected, noonAtA.Customer)).Held.Item1 == "Booked",
+        "One customer cannot hold the same time at a second salon");
+    var secondPlace = await Hold(salonB, afternoon);
+    var elsewhere = Guid.NewGuid();
+    await db.ExecuteAsync("""
+        INSERT dbo.SeatBookingDetails(SeatBookingDetailsID,CustomerID,SalonMasterID,BookingDate,SeatCount,BookingStatusMasterID,CreatedOn)
+        VALUES(@elsewhere,@person,@salonA,@date,1,2,DATEADD(day,-1,GETDATE()));
+        INSERT dbo.CustomerTimeSelection(TimeSelectionID,CustomerID,SeatBookingDetailsID,TimeAllocationID) VALUES(NEWID(),@person,@elsewhere,@afternoon);
+        """, new { elsewhere, person = secondPlace.Customer, salonA, date, afternoon });
+    Check(secondPlace.Held.Item1 == "Success"
+        && await Book(secondPlace.Customer, secondPlace.Booking, secondPlace.Held) == "Time Slot Unavailable",
+        "A booking confirmed elsewhere meanwhile stops the same customer confirming a second salon");
+    await db.ExecuteAsync("UPDATE dbo.SeatBookingDetails SET SalonMasterID=NULL WHERE SeatBookingDetailsID=@elsewhere", new { elsewhere });
+    Check((await Hold(salonB, afternoon)).Held.Item1 == "Booked" && Shown(Guid.NewGuid(), salonB, afternoon) == "taken",
+        "An older booking with no salon recorded still blocks its time everywhere");
+    await db.ExecuteAsync("""
+        UPDATE dbo.SeatBookingDetails SET SalonMasterID=@salonA, BookingStatusMasterID=1 WHERE SeatBookingDetailsID=@elsewhere;
+        INSERT dbo.HairCut_Item_Bill_Master(UniqueBillID,SeatBookingDetailsID,CreatedBy) VALUES(NEWID(),@elsewhere,@person);
+        UPDATE dbo.CustomerTimeSelection SET CreatedOn=DATEADD(hour,-1,GETDATE()) WHERE SeatBookingDetailsID IN (@elsewhere,@held);
+        """, new { elsewhere, salonA, person = secondPlace.Customer, held = secondPlace.Booking });
+    Check(Shown(Guid.NewGuid(), salonB, afternoon) == "open" && Shown(Guid.NewGuid(), salonA, afternoon) == "taken",
+        "A billed booking is taken only at its own salon");
+
     // ----- Per-date timings: a date can have its own times (or be closed); other dates use the daily times. -----
     var dateSalon = Guid.NewGuid(); var dateOwner = Guid.NewGuid();
     await db.ExecuteAsync("INSERT dbo.SalonMaster VALUES(@dateSalon,1); INSERT dbo.SalonOwner VALUES(@dateOwner,@dateSalon,1);", new { dateSalon, dateOwner });

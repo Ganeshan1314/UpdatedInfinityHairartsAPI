@@ -93,13 +93,27 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 		return CustomerBookingRules.TryReadSlotTime(value, out var startsAt) && startsAt < now.TimeOfDay;
 	}
 
-	private static bool Conflicts(SqlConnection db, SqlTransaction tx, ReservationDraft draft, Guid slot)
+	// A booked or held time belongs to its salon. A booking with no salon recorded could be at any of
+	// them, so it counts everywhere, and nobody can have two confirmed appointments at the same time.
+	private static bool Conflicts(SqlConnection db, SqlTransaction tx, ReservationDraft draft, Guid customer, Guid slot)
 	{
-		return db.ExecuteScalar<int>("SELECT COUNT(*) FROM dbo.CustomerTimeSelection c\nJOIN dbo.SeatBookingDetails s ON s.SeatBookingDetailsID=c.SeatBookingDetailsID\nWHERE c.TimeAllocationID=@slot AND s.BookingDate=@date AND s.SeatBookingDetailsID<>@id\n  AND (s.BookingStatusMasterID=2 OR c.CreatedOn>=DATEADD(MINUTE,-10,GETDATE()) OR EXISTS\n    (SELECT 1 FROM dbo.HairCut_Item_Bill_Master b WHERE b.SeatBookingDetailsID=s.SeatBookingDetailsID\n     AND ISNULL(b.IsDeleted,0)=0));", new
+		return db.ExecuteScalar<int>("""
+			SELECT COUNT(*) FROM dbo.CustomerTimeSelection c
+			JOIN dbo.SeatBookingDetails s ON s.SeatBookingDetailsID=c.SeatBookingDetailsID
+			CROSS APPLY (SELECT CASE WHEN s.BookingStatusMasterID=2 OR EXISTS
+			    (SELECT 1 FROM dbo.HairCut_Item_Bill_Master b WHERE b.SeatBookingDetailsID=s.SeatBookingDetailsID
+			     AND ISNULL(b.IsDeleted,0)=0) THEN 1 ELSE 0 END AS Confirmed) booking
+			WHERE c.TimeAllocationID=@slot AND s.BookingDate=@date AND s.SeatBookingDetailsID<>@id
+			  AND (booking.Confirmed=1 OR c.CreatedOn>=DATEADD(MINUTE,-10,GETDATE()))
+			  AND (s.SalonMasterID=@salon OR s.SalonMasterID IS NULL OR @salon IS NULL
+			       OR (s.CustomerID=@customer AND booking.Confirmed=1));
+			""", new
 		{
-			slot = slot,
+			slot,
 			date = draft.BookingDate,
-			id = draft.SeatBookingDetailsID
+			id = draft.SeatBookingDetailsID,
+			salon = draft.SalonMasterID,
+			customer
 		}, tx) > 0;
 	}
 
@@ -163,7 +177,7 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 					{
 						return Finish("Invalid Time");
 					}
-					if (Conflicts(db, tx, reservationDraft, request.TimeAllocationID))
+					if (Conflicts(db, tx, reservationDraft, customer, request.TimeAllocationID))
 					{
 						return Finish("Booked");
 					}
@@ -325,7 +339,7 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 				if (reservationDraft.Selections.Count != 1
 					|| !TimeAllowed(db, tx, reservationDraft, reservationDraft.Selections[0].Id)
 					|| HasStarted(db, tx, reservationDraft, reservationDraft.Selections[0].Id)
-					|| Conflicts(db, tx, reservationDraft, reservationDraft.Selections[0].Id))
+					|| Conflicts(db, tx, reservationDraft, customer, reservationDraft.Selections[0].Id))
 				{
 					return Finish("Time Slot Unavailable");
 				}
