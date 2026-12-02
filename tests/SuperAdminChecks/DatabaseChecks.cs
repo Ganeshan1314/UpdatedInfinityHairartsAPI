@@ -27,6 +27,8 @@ internal static class DatabaseChecks
         await master.OpenAsync();
         var databaseName = "SalonexaSuperAdminChecks_" + Guid.NewGuid().ToString("N");
         await master.ExecuteAsync($"CREATE DATABASE [{databaseName}]");
+        // The live server is SQL Server 2016: refuse any syntax newer than its level in these checks.
+        await master.ExecuteAsync($"ALTER DATABASE [{databaseName}] SET COMPATIBILITY_LEVEL = 130");
         connectionSettings.InitialCatalog = databaseName;
         await using var connection = new SqlConnection(connectionSettings.ConnectionString);
         try {
@@ -44,6 +46,9 @@ internal static class DatabaseChecks
                 SalonMasterID uniqueidentifier, BookingStatusMasterID int, BookingDate date, CompletionStatus nvarchar(20));
             CREATE TABLE dbo.HairCut_Item_Bill_Master(UniqueBillID uniqueidentifier PRIMARY KEY, CreatedDate datetime,
                 BillIDTotalAmount decimal(18,2), IsDeleted bit);
+            -- What approval checks: the salon's active services and its daily bookable times.
+            CREATE TABLE dbo.SalonOwnerServiceCatalogue(SalonMasterID uniqueidentifier, IsActive bit);
+            CREATE TABLE dbo.SalonBookableTime(SalonMasterID uniqueidentifier, TimeAllocationID uniqueidentifier);
             """);
         var checks = 0;
         void Check(bool condition, string label) { if (!condition) throw new Exception(label); checks++; Console.WriteLine("PASS SQL: " + label); }
@@ -96,8 +101,16 @@ internal static class DatabaseChecks
                 """, new { id, locationId, active }, transaction);
             return id;
         }
+        async Task MakeReady(SqlTransaction transaction, Guid id, int services = 1, int times = 1, int inactiveServices = 0)
+        {
+            for (var i = 0; i < services + inactiveServices; i++)
+                await connection.ExecuteAsync("INSERT dbo.SalonOwnerServiceCatalogue VALUES(@id, @active)", new { id, active = i < services }, transaction);
+            for (var i = 0; i < times; i++)
+                await connection.ExecuteAsync("INSERT dbo.SalonBookableTime VALUES(@id, NEWID())", new { id }, transaction);
+        }
         await InTransaction(async transaction => {
             var id = await CreateSalon(transaction);
+            await MakeReady(transaction, id);
             var customer = Guid.NewGuid();
             await connection.ExecuteAsync("""
                 INSERT dbo.SeatBookingDetails VALUES
@@ -152,6 +165,7 @@ internal static class DatabaseChecks
             }
             async Task Reject() => await connection.ExecuteAsync("dbo.RejectSuperAdminSalon",
                 new { SalonID = id, Actor = "fixture-application-owner" }, transaction, commandType: CommandType.StoredProcedure);
+            await MakeReady(transaction, id);
             await Reject();
             await Reject();
             Check(await Count("pending") == 0 && await Count("rejected") == 1, "A rejected salon moves from the pending queue to the rejected filter");
@@ -183,6 +197,68 @@ internal static class DatabaseChecks
                 Check(true, "The database rejects " + scenario + " salon approval");
             }
         });
+        // ----- Approval needs a service and a bookable time. Both script copies carry the same rule. -----
+        async Task RunCopy(SqlTransaction transaction, string copy)
+        {
+            if (copy == "InfinityHairartsAPI") return; // the migration helper already ran this copy
+            var script = await File.ReadAllTextAsync(Path.Combine(root, copy, "Database", "SuperAdminDashboard.sql"));
+            foreach (var batch in Regex.Split(script, @"^\s*GO\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
+                if (!string.IsNullOrWhiteSpace(batch)) await connection.ExecuteAsync(batch, transaction: transaction);
+        }
+        foreach (var copy in new[] { "InfinityHairartsAPI", "SalonexaAdminAPI" })
+        {
+            foreach (var (scenario, services, times, inactive, reason) in new[] {
+                ("nothing yet", 0, 0, 0, "no active services and no bookable times"),
+                ("no times", 2, 0, 0, "no bookable times"),
+                ("no services", 0, 3, 0, "no active services"),
+                ("only a switched-off service", 0, 2, 1, "no active services") })
+                await InTransaction(async transaction => {
+                    await RunCopy(transaction, copy);
+                    var id = await CreateSalon(transaction);
+                    await MakeReady(transaction, id, services, times, inactive);
+                    try {
+                        await connection.ExecuteAsync("dbo.SetSuperAdminSalonVisibility",
+                            new { SalonID = id, Visible = true, ExpectedVisible = false, Actor = "fixture-owner" }, transaction, commandType: CommandType.StoredProcedure);
+                        throw new Exception("Expected a salon that is not ready to be refused: " + scenario);
+                    }
+                    catch (SqlException exception) when (exception.Number == 50047) {
+                        Check(exception.Message.Contains(reason) && exception.Message.Contains("cannot be approved yet"),
+                            $"{copy}: a salon with {scenario} cannot be approved, and the reason is given");
+                    }
+                });
+
+            await InTransaction(async transaction => {
+                await RunCopy(transaction, copy);
+                var id = await CreateSalon(transaction);
+                async Task<dynamic> Row(string status = "all")
+                {
+                    using var data = await connection.QueryMultipleAsync("dbo.GetSuperAdminSalons",
+                        new { Search = "Super admin rollback fixture", Status = status, Page = 1, PageSize = 20, IncludeRejection = true },
+                        transaction, commandType: CommandType.StoredProcedure);
+                    _ = await data.ReadSingleAsync<int>();
+                    return (await data.ReadAsync<dynamic>()).Single();
+                }
+                var before = await Row();
+                Check((int)before.ActiveServices == 0 && (int)before.BookableTimes == 0, $"{copy}: the salon list shows a new salon has no services or times");
+                // Rejecting and leaving a salon hidden never need it to be ready.
+                await connection.ExecuteAsync("dbo.RejectSuperAdminSalon", new { SalonID = id, Actor = "fixture-owner" }, transaction, commandType: CommandType.StoredProcedure);
+                await MakeReady(transaction, id, services: 2, times: 3, inactiveServices: 1);
+                var after = await Row("rejected"); // a rejected salon is listed only under its own filter
+                Check((int)after.ActiveServices == 2 && (int)after.BookableTimes == 3, $"{copy}: the list counts active services (not switched-off ones) and daily times");
+                await connection.ExecuteAsync("dbo.SetSuperAdminSalonVisibility",
+                    new { SalonID = id, Visible = true, ExpectedVisible = false, Actor = "fixture-owner" }, transaction, commandType: CommandType.StoredProcedure);
+                Check(await connection.QuerySingleAsync<bool>("SELECT IsVisibleToCustomers FROM dbo.SalonMaster WHERE SalonMasterID = @id", new { id }, transaction),
+                    $"{copy}: once it has a service and a time, the salon can be approved");
+                // Hiding a salon never needs readiness, and neither does leaving an approved salon as it is.
+                await connection.ExecuteAsync("DELETE dbo.SalonBookableTime WHERE SalonMasterID = @id", new { id }, transaction);
+                await connection.ExecuteAsync("dbo.SetSuperAdminSalonVisibility",
+                    new { SalonID = id, Visible = true, ExpectedVisible = true, Actor = "fixture-owner" }, transaction, commandType: CommandType.StoredProcedure);
+                await connection.ExecuteAsync("dbo.SetSuperAdminSalonVisibility",
+                    new { SalonID = id, Visible = false, ExpectedVisible = true, Actor = "fixture-owner" }, transaction, commandType: CommandType.StoredProcedure);
+                Check(!await connection.QuerySingleAsync<bool>("SELECT IsVisibleToCustomers FROM dbo.SalonMaster WHERE SalonMasterID = @id", new { id }, transaction),
+                    $"{copy}: an approved salon can still be hidden after its times were removed");
+            });
+        }
         Console.WriteLine($"Passed {checks} SQL checks. All fixture transactions rolled back.");
         }
         finally {

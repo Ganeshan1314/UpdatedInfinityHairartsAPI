@@ -12,7 +12,12 @@ public sealed record SuperAdminAudit(long AuditID, Guid SalonMasterID, string Sa
 public sealed record SuperAdminOverview(string FromDate, string ToDate, SuperAdminSummary Summary,
     IReadOnlyList<SuperAdminDay> WeeklyBookings, IReadOnlyList<SuperAdminAudit> RecentActivity);
 public sealed record SuperAdminSalon(Guid SalonMasterID, string SalonName, string City, string SalonAddress,
-    string ContactNumber, string OwnerName, string EmailAddress, bool IsActive, bool IsVisibleToCustomers, bool IsRejected);
+    string ContactNumber, string OwnerName, string EmailAddress, bool IsActive, bool IsVisibleToCustomers, bool IsRejected)
+{
+    /// <summary>Active services and daily bookable times; null when the database script that adds them has not run.</summary>
+    public int? ActiveServices { get; init; }
+    public int? BookableTimes { get; init; }
+}
 public sealed record SuperAdminSalonPage(int Total, int Page, int PageSize, IReadOnlyList<SuperAdminSalon> Items);
 
 public interface ISuperAdminDashboard

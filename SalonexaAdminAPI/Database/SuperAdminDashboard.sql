@@ -4,6 +4,9 @@ SET XACT_ABORT ON;
 GO
 IF OBJECT_ID(N'dbo.SalonOwner', N'U') IS NULL OR COL_LENGTH(N'dbo.SeatBookingDetails', N'CompletionStatus') IS NULL
     THROW 50040, 'Deploy SalonOwnerAuthentication.sql and BookingQrWorkflow.sql first.', 1;
+-- Approving a salon checks that it has services and times customers can book.
+IF OBJECT_ID(N'dbo.SalonOwnerServiceCatalogue') IS NULL OR OBJECT_ID(N'dbo.SalonBookableTime') IS NULL
+    THROW 50040, 'Deploy SalonOwnerServices.sql and SalonTimingAvailability.sql first: approving a salon checks its services and times.', 1;
 GO
 IF COL_LENGTH(N'dbo.SalonMaster', N'IsVisibleToCustomers') IS NULL
     ALTER TABLE dbo.SalonMaster ADD IsVisibleToCustomers bit NOT NULL
@@ -93,7 +96,10 @@ BEGIN
         COALESCE(s.SalonAddress, N'') SalonAddress, COALESCE(s.ContactNumber, N'') ContactNumber,
         COALESCE(o.OwnerName, N'') OwnerName, COALESCE(o.EmailAddress, N'') EmailAddress,
         s.IsActive, s.IsVisibleToCustomers,
-        CAST(CASE WHEN s.IsVisibleToCustomers = 0 AND s.RejectedUtc IS NOT NULL THEN 1 ELSE 0 END AS bit) IsRejected
+        CAST(CASE WHEN s.IsVisibleToCustomers = 0 AND s.RejectedUtc IS NOT NULL THEN 1 ELSE 0 END AS bit) IsRejected,
+        -- What customers could book here: shown so a salon is approved only when it is ready.
+        (SELECT COUNT(*) FROM dbo.SalonOwnerServiceCatalogue c WHERE c.SalonMasterID = s.SalonMasterID AND c.IsActive = 1) ActiveServices,
+        (SELECT COUNT(*) FROM dbo.SalonBookableTime t WHERE t.SalonMasterID = s.SalonMasterID) BookableTimes
     INTO #Salons
     FROM dbo.SalonMaster s
     LEFT JOIN dbo.LocationMaster l ON l.LocationMasterID = s.LocationMasterID
@@ -142,6 +148,21 @@ BEGIN
     BEGIN
         ROLLBACK;
         THROW 50045, 'An inactive salon cannot be approved.', 1;
+    END;
+    -- Approval needs at least one active service and one daily bookable time, or customers would find an empty salon.
+    IF @Visible = 1 AND @Current = 0
+    BEGIN
+        DECLARE @ActiveServices int = (SELECT COUNT(*) FROM dbo.SalonOwnerServiceCatalogue WHERE SalonMasterID = @SalonID AND IsActive = 1);
+        DECLARE @BookableTimes int = (SELECT COUNT(*) FROM dbo.SalonBookableTime WHERE SalonMasterID = @SalonID);
+        IF @ActiveServices = 0 OR @BookableTimes = 0
+        BEGIN
+            DECLARE @NotReady nvarchar(300) = N'This salon cannot be approved yet: ' + CASE
+                WHEN @ActiveServices = 0 AND @BookableTimes = 0 THEN N'it has no active services and no bookable times.'
+                WHEN @ActiveServices = 0 THEN N'it has no active services.'
+                ELSE N'it has no bookable times.' END + N' Its owner must add them in the admin app first.';
+            ROLLBACK;
+            THROW 50047, @NotReady, 1;
+        END;
     END;
     IF @Current <> @Visible
     BEGIN

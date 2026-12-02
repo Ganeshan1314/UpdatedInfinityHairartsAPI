@@ -91,7 +91,7 @@ public sealed class SuperAdminController(SuperAdminAuthentication authentication
         }
         catch (SqlException exception) when (exception.Number == 50044)
         { return NotFound(new { message = "This salon no longer exists." }); }
-        catch (SqlException exception) when (exception.Number is 50045 or 50046)
+        catch (SqlException exception) when (exception.Number is 50045 or 50046 or 50047)
         { return Conflict(new { message = exception.Message }); }
     }
 
