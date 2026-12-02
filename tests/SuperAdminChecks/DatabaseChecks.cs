@@ -175,6 +175,15 @@ internal static class DatabaseChecks
                 _ = await data.ReadSingleAsync<int>();
                 Check((await data.ReadAsync<SuperAdminSalon>()).Single().SalonMasterID == id, "The earlier API result shape is unchanged without IncludeRejection");
             }
+            // The API always asks for the rejection shape, which also returns ActiveServices and BookableTimes. A record that is filled
+            // through its constructor cannot read the extra columns, so this reads the rows the way the API does.
+            using (var data = await connection.QueryMultipleAsync("dbo.GetSuperAdminSalons",
+                new { Search = "Super admin rollback fixture", Status = "rejected", Page = 1, PageSize = 20, IncludeRejection = true }, transaction, commandType: CommandType.StoredProcedure)) {
+                _ = await data.ReadSingleAsync<int>();
+                var row = (await data.ReadAsync<SuperAdminSalon>()).Single();
+                Check(row.SalonMasterID == id && row.IsRejected && row.ActiveServices is > 0 && row.BookableTimes is > 0,
+                    "The salon list the API reads includes rejection, active services and bookable times");
+            }
             await connection.ExecuteAsync("dbo.SetSuperAdminSalonVisibility",
                 new { SalonID = id, Visible = true, ExpectedVisible = false, Actor = "fixture-application-owner" }, transaction, commandType: CommandType.StoredProcedure);
             Check(await connection.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.SalonMaster WHERE SalonMasterID = @id AND RejectedUtc IS NULL AND IsVisibleToCustomers = 1", new { id }, transaction) == 1,

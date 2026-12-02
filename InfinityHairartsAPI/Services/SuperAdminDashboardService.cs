@@ -11,8 +11,26 @@ public sealed record SuperAdminAudit(long AuditID, Guid SalonMasterID, string Sa
     bool IsVisibleToCustomers, DateTime CreatedUtc);
 public sealed record SuperAdminOverview(string FromDate, string ToDate, SuperAdminSummary Summary,
     IReadOnlyList<SuperAdminDay> WeeklyBookings, IReadOnlyList<SuperAdminAudit> RecentActivity);
-public sealed record SuperAdminSalon(Guid SalonMasterID, string SalonName, string City, string SalonAddress,
-    string ContactNumber, string OwnerName, string EmailAddress, bool IsActive, bool IsVisibleToCustomers);
+/// <summary>
+/// Read property by property (not by constructor): Dapper can only fill a constructor when its parameter count equals the
+/// column count, so a constructor-based record fails whenever the procedure gains a column. ActiveServices and BookableTimes
+/// stay null when the database script that adds them has not run.
+/// </summary>
+public sealed record SuperAdminSalon
+{
+    public Guid SalonMasterID { get; init; }
+    public string SalonName { get; init; } = "";
+    public string City { get; init; } = "";
+    public string SalonAddress { get; init; } = "";
+    public string ContactNumber { get; init; } = "";
+    public string OwnerName { get; init; } = "";
+    public string EmailAddress { get; init; } = "";
+    public bool IsActive { get; init; }
+    public bool IsVisibleToCustomers { get; init; }
+    public bool IsRejected { get; init; }
+    public int? ActiveServices { get; init; }
+    public int? BookableTimes { get; init; }
+}
 public sealed record SuperAdminSalonPage(int Total, int Page, int PageSize, IReadOnlyList<SuperAdminSalon> Items);
 
 public interface ISuperAdminDashboard
