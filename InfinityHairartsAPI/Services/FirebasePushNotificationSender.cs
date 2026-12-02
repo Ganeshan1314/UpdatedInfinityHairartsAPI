@@ -66,18 +66,26 @@ public sealed class FirebasePushNotificationSender : IOwnerBookingPushSender
     /// lets it leave out the arrival time Android prints next to a system-drawn notification.
     /// Only turn this on once most customers have the app version that can draw it.
     /// </param>
+    /// <summary>The reminder text, naming the salon the booking is at (and no salon when it is not known).</summary>
+    public static string ReminderMessage(BookingReminderCandidate reminder)
+    {
+        var appointmentTime = reminder.AppointmentStartLocal.ToString("hh:mm tt", CultureInfo.InvariantCulture);
+        var salon = reminder.SalonName?.Trim();
+        return string.IsNullOrEmpty(salon)
+            ? $"Your booking starts at {appointmentTime}."
+            : $"Your booking at {salon} starts at {appointmentTime}.";
+    }
+
     public async Task<PushSendResult> SendBookingReminderAsync(
         BookingReminderCandidate reminder,
         IReadOnlyList<string> tokens,
         CancellationToken cancellationToken,
         bool drawInApp = false)
     {
-        var appointmentTime = reminder.AppointmentStartLocal.ToString("hh:mm tt", CultureInfo.InvariantCulture);
-
         return await SendAsync(
             tokens,
             "Appointment reminder",
-            $"Your Infinity Hair Arts booking starts at {appointmentTime}.",
+            ReminderMessage(reminder),
             new Dictionary<string, string>
             {
                 ["type"] = "booking-reminder",

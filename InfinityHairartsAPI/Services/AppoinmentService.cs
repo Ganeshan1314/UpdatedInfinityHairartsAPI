@@ -593,6 +593,7 @@ namespace InfinityHairartsAPI.Services
                 //    catch { }
                 //}
                 list = convertDatatabletoList(DT);
+                AttachSalonNames(list);
                 Message = "Success";
             }
             catch (Exception ex)
@@ -603,6 +604,33 @@ namespace InfinityHairartsAPI.Services
                 Message = "Error";
             }
             return Tuple.Create(Message, list);
+        }
+        // Each booking carries the name of the salon it is at, so My Bookings, the ticket and the
+        // reminders show the right salon. The list still loads if the names cannot be read.
+        private void AttachSalonNames(List<Dictionary<string, object>> bookings)
+        {
+            try
+            {
+                var ids = bookings
+                    .Select(booking => booking.TryGetValue("SeatBookingDetailsID", out var value) && Guid.TryParse(Convert.ToString(value), out var id) ? id : Guid.Empty)
+                    .Where(id => id != Guid.Empty).Distinct().ToArray();
+                if (ids.Length == 0) return;
+                using var db = DBConnection();
+                var salons = BookingSalonNames.Load(db, ids);
+                foreach (var booking in bookings)
+                {
+                    if (booking.TryGetValue("SeatBookingDetailsID", out var value) && Guid.TryParse(Convert.ToString(value), out var id)
+                        && salons.TryGetValue(id, out var salon))
+                    {
+                        booking["SalonName"] = salon.SalonName;
+                        booking["SalonMasterID"] = salon.SalonMasterID;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                new LogError().Error(ex);
+            }
         }
         public Tuple<string> checkCustomerSelectedSeatOrNot()
         {

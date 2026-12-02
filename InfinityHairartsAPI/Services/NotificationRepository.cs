@@ -10,6 +10,8 @@ public sealed class BookingReminderCandidate
     public Guid CustomerID { get; set; }
     public DateTime AppointmentStartLocal { get; set; }
     public int SeatCount { get; set; }
+    /// <summary>The salon the booking is at; empty when it could not be found.</summary>
+    public string SalonName { get; set; } = "";
 }
 
 public sealed class NotificationRepository
@@ -82,7 +84,19 @@ public sealed class NotificationRepository
             new { NowLocal = nowLocal, ReminderCutoffLocal = reminderCutoffLocal, NowUtc = nowUtc },
             commandType: CommandType.StoredProcedure,
             cancellationToken: cancellationToken));
-        return reminders.AsList();
+        var due = reminders.AsList();
+        // Say which salon the booking is at; the reminder is still sent without a name if it cannot be read.
+        try
+        {
+            var salons = await BookingSalonNames.LoadAsync(connection, due.Select(reminder => reminder.SeatBookingDetailsID).Distinct().ToArray());
+            foreach (var reminder in due)
+                if (salons.TryGetValue(reminder.SeatBookingDetailsID, out var salon)) reminder.SalonName = salon.SalonName;
+        }
+        catch (Exception)
+        {
+            // Keep the reminder going without the name.
+        }
+        return due;
     }
 
     public async Task<bool> TryClaimReminderAsync(
