@@ -19,6 +19,28 @@ public sealed class SalonOwnerSalonProfileService(IConfiguration configuration)
             commandType: CommandType.StoredProcedure, cancellationToken: cancellationToken));
     }
 
+    /// <summary>
+    /// Points the owner's own salon at a newly saved photo. Returns the photo it replaced ("" when it had
+    /// none), or null when this owner has no active salon (nothing is changed then).
+    /// </summary>
+    public async Task<string?> ReplacePhotoAsync(Guid ownerId, Guid salonId, string publicPath, CancellationToken cancellationToken)
+    {
+        await using var connection = Connect();
+        await connection.OpenAsync(cancellationToken);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        var previous = await connection.QuerySingleOrDefaultAsync<string?>(new CommandDefinition("""
+            SELECT COALESCE(s.ImagePath, N'') FROM dbo.SalonMaster s WITH (UPDLOCK, HOLDLOCK)
+            WHERE s.SalonMasterID = @salonId AND s.IsActive = 1
+              AND EXISTS (SELECT 1 FROM dbo.SalonOwner o WHERE o.SalonOwnerID = @ownerId AND o.SalonMasterID = @salonId AND o.IsActive = 1)
+            """, new { ownerId, salonId }, transaction, cancellationToken: cancellationToken));
+        if (previous is null) return null;
+        await connection.ExecuteAsync(new CommandDefinition(
+            "UPDATE dbo.SalonMaster SET ImagePath = @publicPath, UpdatedUtc = SYSUTCDATETIME() WHERE SalonMasterID = @salonId",
+            new { publicPath, salonId }, transaction, cancellationToken: cancellationToken));
+        await transaction.CommitAsync(cancellationToken);
+        return previous;
+    }
+
     public async Task<OwnerSalonProfile> SaveAsync(Guid ownerId, Guid salonId, OwnerSalonProfileRequest request,
         CancellationToken cancellationToken)
     {

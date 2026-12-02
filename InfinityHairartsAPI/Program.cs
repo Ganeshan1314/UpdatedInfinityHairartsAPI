@@ -141,6 +141,7 @@ app.UseStaticFiles(new StaticFileOptions
     RequestPath = "/CustomerImages"
 });
 app.UseServiceImages();
+app.UseSalonImages();
 
 app.UseRouting();
 

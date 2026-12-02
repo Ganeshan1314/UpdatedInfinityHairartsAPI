@@ -213,6 +213,40 @@ static async Task RunAsync()
         })
             Check((await owner.Send(HttpMethod.Put, "/api/Admin/salon", JsonContent.Create(body))).StatusCode == HttpStatusCode.BadRequest, $"Saving a salon with {label} is rejected (400)");
 
+        // ---------------- salon photo ----------------
+        MultipartFormDataContent PhotoForm(byte[] bytes, string mime = "image/png", string name = "front.png")
+        {
+            var form = new MultipartFormDataContent();
+            var content = new ByteArrayContent(bytes);
+            content.Headers.ContentType = new MediaTypeHeaderValue(mime);
+            form.Add(content, "image", name);
+            return form;
+        }
+        var salonId = (Guid)row.SalonMasterID; // reused by the appointment checks below
+        var oldPhoto = (string)row.ImagePath;
+        var newPng = png.Concat(new byte[] { 9, 8, 7, 6 }).ToArray();
+        using (var form = PhotoForm(newPng)) Check((await anonymous.Send(HttpMethod.Post, "/api/Admin/salon/photo", form)).StatusCode == HttpStatusCode.Unauthorized, "Anonymous users cannot upload a salon photo (401)");
+        owner.AppHeader = false;
+        using (var form = PhotoForm(newPng)) Check((await owner.Send(HttpMethod.Post, "/api/Admin/salon/photo", form)).StatusCode == HttpStatusCode.BadRequest, "A photo upload without the app header is rejected (400)");
+        owner.AppHeader = true;
+        using (var form = new MultipartFormDataContent { { new StringContent("x"), "other" } }) Check((await owner.Send(HttpMethod.Post, "/api/Admin/salon/photo", form)).StatusCode == HttpStatusCode.BadRequest, "A photo upload with no file is rejected (400)");
+        using (var form = PhotoForm(System.Text.Encoding.UTF8.GetBytes("not an image"), "image/png", "notes.png")) Check((await owner.Send(HttpMethod.Post, "/api/Admin/salon/photo", form)).StatusCode == HttpStatusCode.BadRequest, "A file that is not an image is rejected (400)");
+        using (var form = PhotoForm(newPng, "image/jpeg")) Check((await owner.Send(HttpMethod.Post, "/api/Admin/salon/photo", form)).StatusCode == HttpStatusCode.BadRequest, "A PNG sent as a JPEG is rejected (400)");
+        using (var form = PhotoForm(png.Concat(new byte[5 * 1024 * 1024]).ToArray())) Check((await owner.Send(HttpMethod.Post, "/api/Admin/salon/photo", form)).StatusCode == HttpStatusCode.BadRequest, "A photo over 5 MB is rejected (400)");
+        Check(Photos() == 1 && await db.ExecuteScalarAsync<string>("SELECT ImagePath FROM dbo.SalonMaster WHERE SalonMasterID=@salonId", new { salonId }) == oldPhoto,
+            "Rejected uploads keep the current photo and leave no new files");
+        HttpResponseMessage replaced;
+        using (var form = PhotoForm(newPng)) replaced = await owner.Send(HttpMethod.Post, "/api/Admin/salon/photo", form);
+        var replacedJson = await replaced.Content.ReadFromJsonAsync<JsonElement>();
+        var newPath = await db.ExecuteScalarAsync<string>("SELECT ImagePath FROM dbo.SalonMaster WHERE SalonMasterID=@salonId", new { salonId }) ?? "";
+        Check(replaced.StatusCode == HttpStatusCode.OK && newPath != oldPhoto && Regex.IsMatch(newPath, $@"^/SalonImages/{salonId:N}/[a-f0-9]{{32}}\.png$")
+            && replacedJson.GetProperty("imagePath").GetString() == newPath && replacedJson.GetProperty("salonName").GetString() == "Glow Studio & Salon",
+            "A valid upload saves the new photo to the owner's own salon and returns the refreshed profile");
+        Check((await anonymous.GetBytes(newPath)).SequenceEqual(newPng), "The new salon photo is served from /SalonImages");
+        Check(Photos() == 1 && !File.Exists(Path.Combine(salonImages, salonId.ToString("N"), Path.GetFileName(oldPhoto))), "The replaced photo file is removed");
+        Check(await db.ExecuteScalarAsync<string?>("SELECT ImagePath FROM dbo.SalonMaster WHERE SalonMasterID=@seededSalon", new { seededSalon }) is null, "Another salon's photo is never touched");
+        Check((await owner.GetJson<JsonElement>("/api/Admin/salon")).GetProperty("imagePath").GetString() == newPath, "The salon screen reads back the new photo");
+
         // ---------------- owner profile / account ----------------
         var profile = await owner.GetJson<JsonElement>("/api/Admin/owner-profile");
         Check(profile.GetProperty("userName").GetString() == "newowner" && profile.GetProperty("readOnly").GetBoolean() == false
@@ -248,7 +282,6 @@ static async Task RunAsync()
         Check((await afterRename.Login("newowner", "AnotherPass1!")).StatusCode == HttpStatusCode.Unauthorized && (await afterRename.Login("renamed.owner", "AnotherPass1!")).StatusCode == HttpStatusCode.OK, "Only the new username signs in, with the same password");
 
         // ---------------- start an appointment ----------------
-        var salonId = (Guid)row.SalonMasterID;
         var morning = Guid.NewGuid();
         await db.ExecuteAsync("INSERT dbo.TimeAllocation VALUES(@morning, '10:00:00')", new { morning });
         async Task<Guid> Booking(Guid forSalon, DateTime date, string status = "Pending", int confirmed = 2, bool timed = true)

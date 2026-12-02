@@ -40,8 +40,12 @@ admin routes.
    - `ServiceImages:Directory`: **set this to the folder the customer API serves
      `/Images/HairCutItemListImages` from**, or photos that owners upload will not appear in the
      customer app. Give the admin app pool write access to that folder.
-   - `SalonImages:Directory`: where signup salon photos are saved and served as `/SalonImages/...`
-     (defaults to a `SalonImages` folder in the admin host). Give the app pool write access.
+   - `SalonImages:Directory`: where salon photos (signup and later changes) are saved and served as
+     `/SalonImages/...`. **Set this to the customer API's `SalonImages` folder** (for example
+     `D:/inetpub/InfinityHairartsAPI/SalonImages`): the customer API serves that folder too, which is how
+     customers see the photo on the salon card. If it is left at the admin host's own folder, the photo
+     shows in the admin app only. Give the admin app pool write access to the folder and the customer
+     app pool read access. Use `/` in the path, not `\`.
    - `AdminAppUpdates:Android:LatestVersionCode` / `LatestVersion`: optional override of the
      mandatory-update policy that ships in `admin-app-updates.json` (currently code 7 / 1.1.2). The
      installed app is code 10 / 1.1.5, so only raise this after that release is live on Google Play

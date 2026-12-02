@@ -8,7 +8,7 @@ namespace SalonexaAdminAPI.Controllers;
 /// <summary>The signed-in owner's own salon. The salon ID always comes from the owner ticket, never from the request.</summary>
 [ApiController, Route("api/Admin/salon")]
 [ResponseCache(Location = ResponseCacheLocation.None, NoStore = true)]
-public sealed class AdminSalonController(SalonOwnerSalonProfileService salons, ILogger<AdminSalonController> logger) : ControllerBase
+public sealed class AdminSalonController(SalonOwnerSalonProfileService salons, SalonImageStore images, ILogger<AdminSalonController> logger) : ControllerBase
 {
     [HttpGet]
     public Task<IActionResult> Get(CancellationToken cancellationToken) => ForOwner(async owner =>
@@ -26,6 +26,28 @@ public sealed class AdminSalonController(SalonOwnerSalonProfileService salons, I
             if (rejection is not null) return BadRequest(new { message = rejection });
             return Ok(await salons.SaveAsync(owner.SalonOwnerID, owner.SalonMasterID, request, cancellationToken));
         });
+
+    /// <summary>Replaces the signed-in owner's own salon photo. The salon comes from the owner ticket, never from the request.</summary>
+    [HttpPost("photo"), RequestSizeLimit(SalonImageStore.MaxImageBytes + 1024 * 1024)]
+    public Task<IActionResult> UploadPhoto(IFormFile? image, CancellationToken cancellationToken) => ForOwner(async owner =>
+    {
+        if (Request.Headers["X-Salonexa-Request"] != "1") return BadRequest(new { message = "Use the application to upload a photo." });
+        if (image is null) return BadRequest(new { message = "Choose a photo to upload." });
+        SavedSalonImage saved;
+        try { saved = await images.SaveAsync(owner.SalonMasterID, image, cancellationToken); }
+        catch (ArgumentException exception) { return BadRequest(new { message = exception.Message }); }
+        string? previous;
+        try { previous = await salons.ReplacePhotoAsync(owner.SalonOwnerID, owner.SalonMasterID, saved.PublicPath, cancellationToken); }
+        catch { images.Delete(saved); throw; }
+        if (previous is null)
+        {
+            images.Delete(saved);
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = "Please sign in again." });
+        }
+        images.DeletePrevious(owner.SalonMasterID, previous);
+        var profile = await salons.GetAsync(owner.SalonOwnerID, owner.SalonMasterID, cancellationToken);
+        return profile is null ? SignInRequired() : Ok(profile);
+    });
 
     private async Task<IActionResult> ForOwner(Func<SalonOwnerLoginResponse, Task<IActionResult>> action)
     {

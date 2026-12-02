@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.FileProviders;
 
 namespace SalonexaAdminAPI.Services;
@@ -5,7 +6,7 @@ namespace SalonexaAdminAPI.Services;
 public sealed record SavedSalonImage(string PublicPath, string FilePath);
 
 /// <summary>
-/// Saves the salon photo uploaded at signup under <c>/SalonImages/{salon}/{file}</c>. The folder defaults
+/// Saves a salon's photo (uploaded at signup, or replaced later from the owner's salon screen) under <c>/SalonImages/{salon}/{file}</c>. The folder defaults
 /// to this host's own SalonImages folder; set SalonImages:Directory to share it with another host.
 /// </summary>
 public sealed class SalonImageStore(IConfiguration configuration, IHostEnvironment environment)
@@ -50,6 +51,19 @@ public sealed class SalonImageStore(IConfiguration configuration, IHostEnvironme
             File.Delete(filePath);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Removes a salon's earlier photo after a new one replaced it. Only a file in this salon's own folder
+    /// with a generated name is ever removed, whatever the saved path says.
+    /// </summary>
+    public void DeletePrevious(Guid salonId, string? publicPath)
+    {
+        var match = Regex.Match(publicPath ?? "", $@"^{Route}/{salonId:N}/([a-f0-9]{{32}}\.(?:jpg|png|webp))$");
+        if (!match.Success) return;
+        try { File.Delete(Path.Combine(ImageDirectory(configuration, environment), salonId.ToString("N"), match.Groups[1].Value)); }
+        catch (IOException) { /* An orphaned photo is harmless. */ }
+        catch (UnauthorizedAccessException) { /* Same. */ }
     }
 
     public void Delete(SavedSalonImage image)

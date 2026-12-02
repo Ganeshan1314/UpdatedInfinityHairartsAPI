@@ -118,6 +118,7 @@ public sealed class LocationService
             cancellationToken: cancellationToken))).AsList();
         var more = rows.Count > pageSize;
         var items = rows.Take(pageSize).ToList();
+        await SalonImageFiles.AttachPhotosAsync(connection, items, cancellationToken);
         var next = more ? Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(
             new DirectoryCursor(term, items[^1].SalonName, items[^1].SalonMasterID), CursorJson)) : null;
         return new SalonDirectoryPage(items, next);

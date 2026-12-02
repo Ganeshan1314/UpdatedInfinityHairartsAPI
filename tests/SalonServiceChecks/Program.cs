@@ -23,6 +23,8 @@ await using var master = new SqlConnection(settings.ConnectionString);
 await master.OpenAsync();
 var database = "SalonexaSalonServiceChecks_" + Guid.NewGuid().ToString("N");
 await master.ExecuteAsync($"CREATE DATABASE [{database}]");
+// The live server is SQL Server 2016: refuse any syntax newer than its level in these checks.
+await master.ExecuteAsync($"ALTER DATABASE [{database}] SET COMPATIBILITY_LEVEL = 130");
 settings.InitialCatalog = database;
 await using var db = new SqlConnection(settings.ConnectionString);
 var checks = 0;
@@ -240,10 +242,77 @@ try
     // The older cart procedures are not recreated here, so an allowed add goes on and fails later.
     Check(AddToCart(savingB) != SalonServiceRules.ServiceUnavailable, "The salon's own service passes the cart check");
 
+    // ----- Each booking names its own salon: bookings, tickets and reminders. -----
+    var nameCustomer = Guid.NewGuid(); var atA = Guid.NewGuid(); var atB = Guid.NewGuid(); var noSalon = Guid.NewGuid();
+    await db.ExecuteAsync("""
+        INSERT dbo.SeatBookingDetails(SeatBookingDetailsID,CustomerID,SalonMasterID,BookingDate,SeatCount,BookingStatusMasterID)
+        VALUES(@atA,@nameCustomer,@salonA,@date,1,2),(@atB,@nameCustomer,@salonB,@date,1,2),(@noSalon,@nameCustomer,NULL,@date,1,2);
+        """, new { atA, atB, noSalon, nameCustomer, salonA, salonB, date });
+    var names = BookingSalonNames.Load(db, [atA, atB, noSalon, Guid.NewGuid()]);
+    Check(names.Count == 2 && names[atA].SalonName == "Salon A" && names[atB].SalonName == "Salon B"
+        && names[atA].SalonMasterID == salonA && names[atB].SalonMasterID == salonB,
+        "Each booking is matched to its own salon, and a booking with no salon gets no name");
+    Check((await BookingSalonNames.LoadAsync(db, [atA, atB])).Count == 2 && BookingSalonNames.Load(db, []).Count == 0,
+        "The same names load asynchronously, and an empty list asks nothing");
+    await db.ExecuteAsync("CREATE PROCEDURE dbo.getCustomerBookingInformation @CustomerID uniqueidentifier AS SELECT SeatBookingDetailsID, N'Haircut' AS ItemName FROM dbo.SeatBookingDetails WHERE CustomerID=@CustomerID ORDER BY SeatBookingDetailsID;");
+    var viewing = new DefaultHttpContext { Session = new MemorySession() };
+    viewing.Session.SetString("CustomerID", nameCustomer.ToString());
+    var shown = new AppoinmentService(new HttpContextAccessor { HttpContext = viewing }, config).getCustomerBookingDetails();
+    string? SalonOf(Guid booking) => shown.Item2.Single(row => Guid.Parse(Convert.ToString(row["SeatBookingDetailsID"])!) == booking)
+        .TryGetValue("SalonName", out var value) ? value as string : null;
+    Check(shown.Item1 == "Success" && shown.Item2.Count == 3 && SalonOf(atA) == "Salon A" && SalonOf(atB) == "Salon B" && SalonOf(noSalon) is null,
+        "My Bookings shows the right salon for each booking");
+    string Reminder(string? salon) => FirebasePushNotificationSender.ReminderMessage(
+        new BookingReminderCandidate { AppointmentStartLocal = new DateTime(2026, 12, 3, 18, 30, 0), SalonName = salon ?? "" });
+    Check(Reminder("Salon B") == "Your booking at Salon B starts at 06:30 PM."
+        && Reminder(null) == "Your booking starts at 06:30 PM." && Reminder("  ") == "Your booking starts at 06:30 PM."
+        && !Reminder("Salon B").Contains("Infinity"),
+        "A reminder names the salon the booking is at, never another salon's name");
+
     // ----- Owner changes reach customers. -----
     await db.ExecuteAsync("UPDATE dbo.SalonHairCutItem SET IsActive=0 WHERE SalonMasterID=@salonB", new { salonB });
     await Task.Delay(TimeSpan.FromSeconds(21));
     Check(Same(await Listed(salonB)), "After a salon's last service is switched off, the saved list is dropped");
+
+    // ---- salon photos reach the customer directory ----
+    await db.ExecuteAsync("ALTER TABLE dbo.SalonMaster ADD ImagePath nvarchar(200) NULL");
+    var photoA = $"/SalonImages/{salonA:N}/{Guid.NewGuid():N}.png";
+    await db.ExecuteAsync("""
+        UPDATE dbo.SalonMaster SET ImagePath=@photoA WHERE SalonMasterID=@salonA;
+        UPDATE dbo.SalonMaster SET ImagePath=@foreign WHERE SalonMasterID=@salonB;
+        UPDATE dbo.SalonMaster SET ImagePath=N'/SalonImages/../web.config' WHERE SalonMasterID=@empty;
+        """, new { photoA, salonA, salonB, empty, foreign = $"/SalonImages/{salonA:N}/{Guid.NewGuid():N}.png" });
+    var directory = new[] { salonA, salonB, empty, closed }.Select(id => new DirectorySalon { SalonMasterID = id, ImagePath = "stale" }).ToList();
+    await SalonImageFiles.AttachPhotosAsync(db, directory, CancellationToken.None);
+    Check(directory[0].ImagePath == photoA, "A salon's own uploaded photo is added to its directory card");
+    Check(directory[1].ImagePath == "", "A photo saved in another salon's folder is never passed on");
+    Check(directory[2].ImagePath == "", "A saved path that is not an upload path is never passed on");
+    Check(directory[3].ImagePath == "", "A salon with no photo gets an empty path, so the app shows initials");
+    await SalonImageFiles.AttachPhotosAsync(db, new List<DirectorySalon>(), CancellationToken.None);
+    await db.ExecuteAsync("EXEC sp_rename 'dbo.SalonMaster.ImagePath', 'ImagePathMoved', 'COLUMN'");
+    var unreadable = new[] { salonA }.Select(id => new DirectorySalon { SalonMasterID = id, ImagePath = "stale" }).ToList();
+    await SalonImageFiles.AttachPhotosAsync(db, unreadable, CancellationToken.None);
+    Check(unreadable[0].ImagePath == "", "If photos cannot be read the salon list still works and shows initials");
+    await db.ExecuteAsync("EXEC sp_rename 'dbo.SalonMaster.ImagePathMoved', 'ImagePath', 'COLUMN'");
+    var photoRoot = Path.Combine(Path.GetTempPath(), "salon-photo-check-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(Path.Combine(photoRoot, salonA.ToString("N")));
+    var photoBytes = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3 };
+    await File.WriteAllBytesAsync(Path.Combine(photoRoot, photoA.Split('/')[^2], photoA.Split('/')[^1]), photoBytes);
+    var photoBuilder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [], EnvironmentName = "Development" });
+    photoBuilder.Logging.ClearProviders();
+    photoBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+    photoBuilder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["SalonImages:Directory"] = photoRoot });
+    var photoApp = photoBuilder.Build();
+    photoApp.UseSalonImages();
+    await photoApp.StartAsync();
+    try
+    {
+        var photoAddress = photoApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+        using var photoHttp = new HttpClient { BaseAddress = new Uri(photoAddress) };
+        Check((await photoHttp.GetByteArrayAsync(photoA)).SequenceEqual(photoBytes), "The customer API serves a salon photo from the shared folder");
+        Check((await photoHttp.GetAsync($"/SalonImages/{salonA:N}/{Guid.NewGuid():N}.png")).StatusCode == System.Net.HttpStatusCode.NotFound, "A missing salon photo is a 404");
+    }
+    finally { await photoApp.StopAsync(); Directory.Delete(photoRoot, true); }
 
     await app.StopAsync();
     Console.WriteLine($"All {checks} salon service checks passed.");
