@@ -21,6 +21,21 @@ public static class SalonServiceRules
             "SELECT COUNT(*) FROM dbo.CustomerBookableService WHERE SalonMasterID=@salon AND HairCut_Item_ID=@service",
             new { salon, service }, tx) > 0;
 
+    /// <summary>True while the salon's owner is waiting for the account to be deleted
+    /// (SalonexaAdminAPI/Database/DeleteSalonOwnerAccount.sql). False until that script has run.</summary>
+    public static bool IsClosing(IDbConnection db, IDbTransaction? tx, Guid? salon)
+    {
+        if (salon is null || db.ExecuteScalar<int>(
+            "SELECT CASE WHEN OBJECT_ID(N'dbo.SalonOwnerAccountDeletionRequest', N'U') IS NULL THEN 0 ELSE 1 END",
+            transaction: tx) == 0) return false;
+        // A salon with an owner who is staying remains open.
+        return db.ExecuteScalar<int>(
+            "SELECT COUNT(*) FROM dbo.SalonOwnerAccountDeletionRequest r WHERE r.SalonMasterID=@salon " +
+            "AND NOT EXISTS(SELECT 1 FROM dbo.SalonOwner o WHERE o.SalonMasterID=@salon AND o.IsActive=1 " +
+            "AND NOT EXISTS(SELECT 1 FROM dbo.SalonOwnerAccountDeletionRequest x WHERE x.SalonOwnerID=o.SalonOwnerID))",
+            new { salon }, tx) > 0;
+    }
+
     /// <summary>True when any saved price line of this bill is not bookable at the salon.</summary>
     public static bool HasUnavailableService(IDbConnection db, IDbTransaction tx, Guid bill, Guid customer, Guid? salon) =>
         db.ExecuteScalar<int>(

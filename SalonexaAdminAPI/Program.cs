@@ -71,6 +71,8 @@ builder.Services.AddScoped<SalonTimingAvailability>();
 builder.Services.AddScoped<SalonOwnerSalonProfileService>();
 builder.Services.AddScoped<SalonOwnerRegistrationService>();
 builder.Services.AddSingleton<SalonImageStore>();
+builder.Services.AddScoped<SalonOwnerAccountDeletion>();
+builder.Services.AddHostedService<SalonOwnerAccountDeletionWorker>();
 SalonOwnerRegistrationService.AddOwnerSignupRateLimit(builder.Services);
 builder.Services.AddSingleton<FirebasePushNotificationSender>();
 builder.Services.AddSingleton<OwnerBookingNotificationStore>();

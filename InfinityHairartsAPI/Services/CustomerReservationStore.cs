@@ -352,6 +352,11 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 				{
 					return Finish("Cart Empty");
 				}
+				// A salon whose owner has asked to delete the account takes no new bookings.
+				if (SalonServiceRules.IsClosing(db, tx, reservationDraft.SalonMasterID))
+				{
+					return Finish(SalonServiceRules.ServiceUnavailable);
+				}
 				// Every service must still be offered by the salon being booked.
 				if (SalonServiceRules.IsInstalled(db, tx)
 					&& SalonServiceRules.HasUnavailableService(db, tx, bill, customer, reservationDraft.SalonMasterID))
