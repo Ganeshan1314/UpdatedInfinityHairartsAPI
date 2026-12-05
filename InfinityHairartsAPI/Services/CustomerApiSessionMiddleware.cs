@@ -10,11 +10,22 @@ public sealed class CustomerApiSessionMiddleware(RequestDelegate next)
         "/accountDeletion", "/requestAccountDeletion", "/cancelAccountDeletion"
     };
 
+    /// <summary>Routes that act for one customer, so they need a signed-in session.</summary>
+    public static bool IsPrivateRoute(PathString path)
+    {
+        // The category filter returns the same public service catalog shown before
+        // sign-in, so it must not depend on (or wait for) a customer session.
+        if (path.Equals("/api/Appoinment/filterHariCutItemGroupMaster", StringComparison.OrdinalIgnoreCase)) return false;
+        return path.StartsWithSegments("/api/Appoinment")
+            || (path.StartsWithSegments("/api/Login", out var remaining)
+                && PrivateLoginRoutes.Contains(remaining.Value?.TrimEnd('/') ?? ""));
+    }
+
     public async Task InvokeAsync(HttpContext context, CustomerSessionRegistry registry)
     {
         var request = context.Request;
         var appointment = request.Path.StartsWithSegments("/api/Appoinment");
-        var login = request.Path.StartsWithSegments("/api/Login", out var remaining);
+        var login = request.Path.StartsWithSegments("/api/Login");
         if (appointment || login)
         {
             context.Response.Headers.CacheControl = "no-store";
@@ -25,11 +36,7 @@ public sealed class CustomerApiSessionMiddleware(RequestDelegate next)
                 await context.Response.WriteAsJsonAsync(new { message = "Use the application to submit this request." });
                 return;
             }
-            // The category filter returns the same public service catalog shown before
-            // sign-in, so it must not depend on (or wait for) a customer session.
-            var publicCatalog = request.Path.Equals("/api/Appoinment/filterHariCutItemGroupMaster",
-                StringComparison.OrdinalIgnoreCase);
-            if (!publicCatalog && (appointment || PrivateLoginRoutes.Contains(remaining.Value?.TrimEnd('/') ?? ""))
+            if (IsPrivateRoute(request.Path)
                 && (!Guid.TryParse(context.Session.GetString("CustomerID"), out var customer)
                     || customer == Guid.Empty || !registry.IsActive(context.Session, customer)))
             {

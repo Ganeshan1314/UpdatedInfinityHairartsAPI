@@ -5,7 +5,10 @@ namespace InfinityHairartsAPI.Services;
 
 public static class CustomerSession
 {
-	private static readonly string[] Keys = new string[6] { "CustomerID", "CustomerVerified", "CustomerAuthToken", "SeatBookingDetailsID", "UniqueBillID", "CustomerBillID" };
+	// Set when the session was signed in by an access token (see CustomerBearerMiddleware).
+	public const string TokenIdKey = "CustomerTokenID";
+
+	private static readonly string[] Keys = new string[7] { "CustomerID", "CustomerVerified", "CustomerAuthToken", "SeatBookingDetailsID", "UniqueBillID", "CustomerBillID", TokenIdKey };
 
 	public static void Clear(ISession session)
 	{

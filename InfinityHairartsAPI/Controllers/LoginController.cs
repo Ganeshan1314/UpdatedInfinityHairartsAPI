@@ -198,10 +198,79 @@ namespace InfinityHairartsAPI.Controllers
 				message = "Sign out using the application."
 			});
 		}
+		await RevokeSessionTokenAsync(cancellationToken);
 		registry.Revoke(base.HttpContext.Session);
 		CustomerSession.Clear(base.HttpContext.Session);
 		await base.HttpContext.Session.CommitAsync(cancellationToken);
 		return new JsonResult("Success");
+	}
+
+	// ----- JWT sign-in (see CustomerTokenService). Installed apps do not use these. -----
+
+	// Exchanges a signed-in session for tokens. A session that a token itself signed in cannot, so a stolen
+	// access token cannot be turned into a long-lived one.
+	[HttpPost("token")]
+	[SessionTimeout]
+	public Task<IActionResult> IssueToken([FromServices] CustomerTokenService tokens, CancellationToken cancellationToken)
+	{
+		if (!Guid.TryParse(HttpContext.Session.GetString("CustomerID"), out var customerId) || customerId == Guid.Empty
+			|| HttpContext.Session.GetString(CustomerSession.TokenIdKey) != null)
+		{
+			return Task.FromResult<IActionResult>(StatusCode(403, new { message = "Sign in again to get a new token." }));
+		}
+		return WithTokens(tokens, () => tokens.IssueAsync(customerId, cancellationToken));
+	}
+
+	[HttpPost("token/refresh")]
+	public Task<IActionResult> RefreshToken([FromBody] CustomerRefreshRequest request,
+		[FromServices] CustomerTokenService tokens, CancellationToken cancellationToken) =>
+		WithTokens(tokens, () => tokens.RefreshAsync(request.RefreshToken, cancellationToken));
+
+	[HttpPost("token/revoke")]
+	public async Task<IActionResult> RevokeToken([FromBody] CustomerRefreshRequest request,
+		[FromServices] CustomerTokenService tokens, CancellationToken cancellationToken)
+	{
+		try
+		{
+			await tokens.RevokeAsync(request.RefreshToken, cancellationToken);
+			return Ok(new { item1 = "Success" });
+		}
+		catch (SqlException ex)
+		{
+			_logger.LogError("Customer token revoke failed: SqlErrorNumber={SqlErrorNumber} TraceId={TraceId}", ex.Number, HttpContext.TraceIdentifier);
+			return StatusCode(503, new { message = "Sign-out could not be completed. Please try again." });
+		}
+	}
+
+	private async Task<IActionResult> WithTokens(CustomerTokenService tokens, Func<Task<CustomerTokenPair?>> step)
+	{
+		if (!tokens.IsConfigured)
+		{
+			return StatusCode(503, new { message = "Token sign-in is not set up on this server." });
+		}
+		try
+		{
+			var pair = await step();
+			return pair is null ? Unauthorized(new { item1 = "Session Expired" }) : Ok(pair);
+		}
+		catch (SqlException ex)
+		{
+			_logger.LogError("Customer token request failed: SqlErrorNumber={SqlErrorNumber} TraceId={TraceId}", ex.Number, HttpContext.TraceIdentifier);
+			return StatusCode(503, new { message = "Sign-in is temporarily unavailable." });
+		}
+	}
+
+	// Signing out also ends the token sign-in this session came from. Sign-out never fails because of it.
+	private async Task RevokeSessionTokenAsync(CancellationToken cancellationToken)
+	{
+		if (!Guid.TryParse(HttpContext.Session.GetString(CustomerSession.TokenIdKey), out var tokenId)) return;
+		var tokens = HttpContext.RequestServices.GetService<CustomerTokenService>();
+		if (tokens is null) return;
+		try { await tokens.RevokeAsync(tokenId, cancellationToken); }
+		catch (SqlException ex)
+		{
+			_logger.LogError("Customer token revoke failed: SqlErrorNumber={SqlErrorNumber} TraceId={TraceId}", ex.Number, HttpContext.TraceIdentifier);
+		}
 	}
 
         [HttpGet("session")]

@@ -92,6 +92,7 @@ builder.Services.AddHostedService<OwnerBookingPushWorker>();
 builder.Services.AddDistributedMemoryCache();
 builder.Services.AddMemoryCache();
 builder.Services.AddSingleton<CustomerSessionRegistry>();
+builder.Services.AddSingleton<CustomerTokenService>();
 builder.Services.AddHostedService<CustomerAccountDeletionWorker>();
 
 var sessionIdleTimeoutMinutes = builder.Configuration.GetValue<int?>("Session:IdleTimeoutMinutes") ?? 30;
@@ -150,6 +151,7 @@ app.UseRateLimiter();
 app.UseMiddleware<SuperAdminRequestMiddleware>();
 
 app.UseSession();
+app.UseMiddleware<CustomerBearerMiddleware>();
 app.UseMiddleware<CustomerApiSessionMiddleware>();
 app.UseMiddleware<SalonOwnerSessionMiddleware>();
 
