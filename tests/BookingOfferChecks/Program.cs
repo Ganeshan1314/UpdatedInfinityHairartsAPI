@@ -654,9 +654,16 @@ try
             (NEWID(), N'9000000002', '20261201', NULL), (NEWID(), N'9000000003', '20261130 23:59', 0),
             (NEWID(), N'9000000004', '20261203', 1), (NEWID(), N'', '20261203', 0), (NEWID(), NULL, '20261203', 0);
         """);
-    var registered = await new Admin.SuperAdminDashboardService(adminConfig).GetRegisteredCustomers(new DateTime(2026, 12, 1), default);
+    var dashboard = new Admin.SuperAdminDashboardService(adminConfig);
+    Task<Admin.SuperAdminRegisteredCustomers?> Registered(DateTime from, DateTime to) =>
+        dashboard.GetRegisteredCustomers(new DateTime(2026, 12, 1), from, to, default);
+    var registered = await Registered(new DateTime(2026, 11, 30), new DateTime(2026, 11, 30));
     Check(registered is { Total: 3, NewThisMonth: 1 },
         "Registered customers are counted once per mobile number, without deleted accounts, with this month's new ones");
+    Check(registered is { NewInRange: 1 }
+        && await Registered(new DateTime(2026, 12, 2), new DateTime(2026, 12, 31)) is { Total: 3, NewInRange: 0 }
+        && await Registered(new DateTime(2026, 1, 1), new DateTime(2026, 12, 31)) is { NewInRange: 3 },
+        "New customers follow the chosen dates, both days included, by the day each one first joined");
 
     Console.WriteLine($"Passed {checks} first-booking offer checks on a temporary LocalDB database.");
 }

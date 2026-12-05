@@ -101,7 +101,13 @@ try
         if (!string.IsNullOrWhiteSpace(batch)) await db.ExecuteAsync(batch);
     await db.ExecuteAsync("""
         INSERT dbo.LocationMaster(LocationName, IsActive, DisplayOrder)
-        VALUES(N'Private fixture active town',1,2), (N'Private fixture inactive town',0,3);
+        VALUES(N'Private fixture active town',1,2), (N'Private fixture inactive town',0,3),
+            (N'Private fixture unapproved town',1,4), (N'Private fixture empty town',1,5);
+        CREATE TABLE dbo.SalonMaster (LocationMasterID uniqueidentifier NOT NULL, IsActive bit NOT NULL, IsVisibleToCustomers bit NOT NULL);
+        -- Approved salons in the two listed towns and the inactive one; only a hidden salon in the unapproved town.
+        INSERT dbo.SalonMaster
+        SELECT LocationMasterID, 1, CASE WHEN LocationName = N'Private fixture unapproved town' THEN 0 ELSE 1 END
+        FROM dbo.LocationMaster WHERE LocationName <> N'Private fixture empty town';
         CREATE TABLE dbo.FetchCount (Value int NOT NULL);
         INSERT dbo.FetchCount VALUES(0);
         """);
@@ -155,7 +161,7 @@ try
         Check(await db.ExecuteScalarAsync<int>("SELECT Value FROM dbo.FetchCount") == 1, "Concurrent HTTP requests execute the SQL procedure once");
         var items = await responses[0].Content.ReadFromJsonAsync<LocationMasterModal[]>();
         Check(items!.Length == 2 && items[0].LocationName == "Rasampalayam"
-            && items[1].LocationName == "Private fixture active town", "The existing array contract, active filter and ordering are preserved");
+            && items[1].LocationName == "Private fixture active town", "The existing array contract, active filter and ordering are preserved; towns without an approved salon are left out");
         var timings = responses.Select(response => response.Headers.GetValues("Server-Timing").Single()).ToArray();
         Check(timings.Count(value => value.Contains("desc=\"miss\"")) == 1
             && timings.Count(value => value.Contains("desc=\"hit\"")) == 11, "Server-Timing reports duration and cache status per request");

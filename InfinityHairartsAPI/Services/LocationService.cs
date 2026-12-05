@@ -48,7 +48,12 @@ public sealed class LocationService
             var locations = await connection.QueryAsync<LocationMasterModal>(new CommandDefinition(
                 "dbo.getActiveLocations", commandType: CommandType.StoredProcedure,
                 commandTimeout: 5, cancellationToken: cancellationToken));
-            return locations.ToList();
+            // A city typed at sign-up is stored at once. Customers see it only once a salon there is approved.
+            // Filtered here, not in the procedure: the admin app needs every city for an owner's own salon.
+            var withSalons = (await connection.QueryAsync<Guid>(new CommandDefinition(
+                "SELECT DISTINCT LocationMasterID FROM dbo.SalonMaster WHERE IsActive = 1 AND IsVisibleToCustomers = 1",
+                commandTimeout: 5, cancellationToken: cancellationToken))).ToHashSet();
+            return locations.Where(location => withSalons.Contains(location.LocationMasterID)).ToList();
         }
         finally
         {

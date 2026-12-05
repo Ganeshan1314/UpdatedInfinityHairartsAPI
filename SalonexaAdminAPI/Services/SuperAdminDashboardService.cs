@@ -15,7 +15,7 @@ public sealed record SuperAdminOverview(string FromDate, string ToDate, SuperAdm
     /// <summary>Everyone signed up in the customer app, whatever dates are chosen. Null if it could not be read.</summary>
     public SuperAdminRegisteredCustomers? RegisteredCustomers { get; init; }
 }
-public sealed record SuperAdminRegisteredCustomers(int Total, int NewThisMonth);
+public sealed record SuperAdminRegisteredCustomers(int Total, int NewThisMonth, int NewInRange);
 /// <summary>
 /// Read property by property (not by constructor): Dapper can only fill a constructor when its parameter count equals the
 /// column count, so a constructor-based record fails whenever the procedure gains a column. ActiveServices and BookableTimes
@@ -65,22 +65,25 @@ public sealed class SuperAdminDashboardService(IConfiguration configuration, ILo
         var today = DateTime.UtcNow.AddMinutes(330); // India time
         return new(fromDate.ToString("yyyy-MM-dd"), toDate.ToString("yyyy-MM-dd"), summary, days, activity)
         {
-            RegisteredCustomers = await GetRegisteredCustomers(new DateTime(today.Year, today.Month, 1), cancellationToken)
+            RegisteredCustomers = await GetRegisteredCustomers(new DateTime(today.Year, today.Month, 1),
+                fromDate.ToDateTime(TimeOnly.MinValue), toDate.ToDateTime(TimeOnly.MinValue), cancellationToken)
         };
     }
 
     // One customer per mobile number, as sign-in treats them. Deleted accounts are not counted.
-    public async Task<SuperAdminRegisteredCustomers?> GetRegisteredCustomers(DateTime monthStart, CancellationToken cancellationToken)
+    public async Task<SuperAdminRegisteredCustomers?> GetRegisteredCustomers(DateTime monthStart, DateTime fromDate, DateTime toDate,
+        CancellationToken cancellationToken)
     {
         try
         {
             await using var connection = Connection();
             return await connection.QuerySingleAsync<SuperAdminRegisteredCustomers>(new CommandDefinition("""
-                SELECT Total = COUNT(*), NewThisMonth = COUNT(CASE WHEN c.FirstJoined >= @monthStart THEN 1 END)
+                SELECT Total = COUNT(*), NewThisMonth = COUNT(CASE WHEN c.FirstJoined >= @monthStart THEN 1 END),
+                    NewInRange = COUNT(CASE WHEN c.FirstJoined >= @fromDate AND c.FirstJoined < DATEADD(DAY, 1, @toDate) THEN 1 END)
                 FROM (SELECT FirstJoined = MIN(CreatedOn) FROM dbo.CustomerRegistration
                     WHERE (IsDeleted = 0 OR IsDeleted IS NULL) AND LTRIM(RTRIM(MobileNo)) <> N''
                     GROUP BY LTRIM(RTRIM(MobileNo))) c;
-                """, new { monthStart }, cancellationToken: cancellationToken));
+                """, new { monthStart, fromDate, toDate }, cancellationToken: cancellationToken));
         }
         catch (SqlException error)
         {

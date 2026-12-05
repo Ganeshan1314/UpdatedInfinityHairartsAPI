@@ -56,9 +56,19 @@ await ExpectRefused("a restricted category", Request(category: "Spa"));
 await ExpectRefused("a restricted description", Request(description: "Relaxing m@ssage included"));
 await ExpectRefused("a disguised service name", Request(name: "s.e.x"));
 
+// Sign-up refuses a restricted city before it creates anything: the city name is stored as a new town.
+var signup = new SalonexaAdminAPI.Controllers.AdminRegistrationController(null!,
+    NullLogger<SalonexaAdminAPI.Controllers.AdminRegistrationController>.Instance);
+var refused = await signup.Signup(new SalonOwnerSignupRequest
+{
+    OwnerName = "New Owner", SalonName = "Glow Studio", SalonAddress = "12 Main Road", City = "Massage Town",
+}, CancellationToken.None);
+if (refused is not Microsoft.AspNetCore.Mvc.BadRequestObjectResult { Value: { } body }
+    || !body.ToString()!.Contains("The city is not allowed")) failures.Add("sign-up accepted a restricted city");
+
 if (failures.Count > 0)
 {
     failures.ForEach(Console.Error.WriteLine);
     Environment.ExitCode = 1;
 }
-else Console.WriteLine($"Public text rule checks passed ({blocked.Length} blocked, {allowed.Length} allowed, writer refusals verified).");
+else Console.WriteLine($"Public text rule checks passed ({blocked.Length} blocked, {allowed.Length} allowed, writer and sign-up city refusals verified).");
