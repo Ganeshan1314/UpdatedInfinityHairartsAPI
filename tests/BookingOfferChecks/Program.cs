@@ -646,6 +646,18 @@ try
         && await Call(customerClient, HttpMethod.Get, "/api/Appoinment/firstBookingOfferBookings") == HttpStatusCode.Unauthorized,
         "Only a signed-in customer can read their offer");
 
+    // ----- Super Admin: the registered customers figure. -----
+    await db.ExecuteAsync("""
+        DELETE FROM dbo.CustomerRegistration;
+        INSERT dbo.CustomerRegistration(CustomerID, MobileNo, CreatedOn, IsDeleted) VALUES
+            (NEWID(), N'9000000001', '20260110', 0), (NEWID(), N'9000000001 ', '20261202', 0), -- one person, joined earlier
+            (NEWID(), N'9000000002', '20261201', NULL), (NEWID(), N'9000000003', '20261130 23:59', 0),
+            (NEWID(), N'9000000004', '20261203', 1), (NEWID(), N'', '20261203', 0), (NEWID(), NULL, '20261203', 0);
+        """);
+    var registered = await new Admin.SuperAdminDashboardService(adminConfig).GetRegisteredCustomers(new DateTime(2026, 12, 1), default);
+    Check(registered is { Total: 3, NewThisMonth: 1 },
+        "Registered customers are counted once per mobile number, without deleted accounts, with this month's new ones");
+
     Console.WriteLine($"Passed {checks} first-booking offer checks on a temporary LocalDB database.");
 }
 finally

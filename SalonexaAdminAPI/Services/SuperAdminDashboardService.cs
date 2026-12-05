@@ -10,7 +10,12 @@ public sealed record SuperAdminDay(DateTime BookingDate, int BookingCount);
 public sealed record SuperAdminAudit(long AuditID, Guid SalonMasterID, string SalonName, string ActorUserName,
     bool IsVisibleToCustomers, DateTime CreatedUtc, bool IsRejection);
 public sealed record SuperAdminOverview(string FromDate, string ToDate, SuperAdminSummary Summary,
-    IReadOnlyList<SuperAdminDay> WeeklyBookings, IReadOnlyList<SuperAdminAudit> RecentActivity);
+    IReadOnlyList<SuperAdminDay> WeeklyBookings, IReadOnlyList<SuperAdminAudit> RecentActivity)
+{
+    /// <summary>Everyone signed up in the customer app, whatever dates are chosen. Null if it could not be read.</summary>
+    public SuperAdminRegisteredCustomers? RegisteredCustomers { get; init; }
+}
+public sealed record SuperAdminRegisteredCustomers(int Total, int NewThisMonth);
 /// <summary>
 /// Read property by property (not by constructor): Dapper can only fill a constructor when its parameter count equals the
 /// column count, so a constructor-based record fails whenever the procedure gains a column. ActiveServices and BookableTimes
@@ -41,7 +46,8 @@ public interface ISuperAdminDashboard
     Task Reject(Guid salonId, string actor, CancellationToken cancellationToken);
 }
 
-public sealed class SuperAdminDashboardService(IConfiguration configuration) : ISuperAdminDashboard
+public sealed class SuperAdminDashboardService(IConfiguration configuration, ILogger<SuperAdminDashboardService>? logger = null)
+    : ISuperAdminDashboard
 {
     private SqlConnection Connection() => new(configuration.GetConnectionString("dbconnection")
         ?? throw new InvalidOperationException("The dbconnection connection string is not configured."));
@@ -55,7 +61,33 @@ public sealed class SuperAdminDashboardService(IConfiguration configuration) : I
         var summary = await results.ReadSingleAsync<SuperAdminSummary>();
         var days = (await results.ReadAsync<SuperAdminDay>()).ToList();
         var activity = (await results.ReadAsync<SuperAdminAudit>()).ToList();
-        return new(fromDate.ToString("yyyy-MM-dd"), toDate.ToString("yyyy-MM-dd"), summary, days, activity);
+        results.Dispose();
+        var today = DateTime.UtcNow.AddMinutes(330); // India time
+        return new(fromDate.ToString("yyyy-MM-dd"), toDate.ToString("yyyy-MM-dd"), summary, days, activity)
+        {
+            RegisteredCustomers = await GetRegisteredCustomers(new DateTime(today.Year, today.Month, 1), cancellationToken)
+        };
+    }
+
+    // One customer per mobile number, as sign-in treats them. Deleted accounts are not counted.
+    public async Task<SuperAdminRegisteredCustomers?> GetRegisteredCustomers(DateTime monthStart, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = Connection();
+            return await connection.QuerySingleAsync<SuperAdminRegisteredCustomers>(new CommandDefinition("""
+                SELECT Total = COUNT(*), NewThisMonth = COUNT(CASE WHEN c.FirstJoined >= @monthStart THEN 1 END)
+                FROM (SELECT FirstJoined = MIN(CreatedOn) FROM dbo.CustomerRegistration
+                    WHERE (IsDeleted = 0 OR IsDeleted IS NULL) AND LTRIM(RTRIM(MobileNo)) <> N''
+                    GROUP BY LTRIM(RTRIM(MobileNo))) c;
+                """, new { monthStart }, cancellationToken: cancellationToken));
+        }
+        catch (SqlException error)
+        {
+            // The rest of the overview is still useful without this figure.
+            logger?.LogWarning(error, "Unable to count registered customers.");
+            return null;
+        }
     }
 
     public async Task<SuperAdminSalonPage> GetSalons(string search, string status, int page, CancellationToken cancellationToken)
