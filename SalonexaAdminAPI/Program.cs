@@ -110,6 +110,7 @@ var app = builder.Build();
 
 // First, so that everything after it sees the visitor's address and not Cloudflare's.
 app.UseCloudflareVisitorAddress();
+app.UseSecurityHeaders();
 
 if (app.Environment.IsDevelopment())
 {
