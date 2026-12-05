@@ -107,6 +107,7 @@ static async Task RunAsync()
         builder.Services.AddScoped<SalonOwnerRegistrationService>();
         builder.Services.AddSingleton<SalonImageStore>();
         SalonOwnerRegistrationService.AddOwnerSignupRateLimit(builder.Services);
+        builder.Services.AddSignInRateLimits();
         builder.Services.AddDistributedMemoryCache();
         builder.Services.AddSession();
         builder.Services.AddSalonOwnerPersistentSignIn(builder.Configuration, builder.Environment);

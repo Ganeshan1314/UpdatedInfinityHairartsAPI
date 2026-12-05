@@ -44,6 +44,7 @@ builder.Services.AddResponseCompression(options =>
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddClientErrorReporting();
+builder.Services.AddSignInRateLimits();
 
 // CORS
 builder.Services.AddCors(options =>
@@ -118,6 +119,9 @@ builder.Services.AddSession(options =>
 });
 
 var app = builder.Build();
+
+// First, so that everything after it sees the visitor's address and not Cloudflare's.
+app.UseCloudflareVisitorAddress();
 
 if (app.Environment.IsDevelopment())
 {

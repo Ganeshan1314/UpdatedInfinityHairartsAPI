@@ -1,6 +1,7 @@
 ﻿using InfinityHairartsAPI.Services;
 using InfinityHairartsAPI.Modals;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using static InfinityHairartsAPI.Modals.LoginModal;
 using System.Diagnostics;
 using System.Globalization;
@@ -29,6 +30,7 @@ namespace InfinityHairartsAPI.Controllers
         }
 
         [HttpPost("CheckUserLogin")]
+        [EnableRateLimiting(RequestLimits.CustomerSignIn)]
         public ActionResult CheckUserLogin(string MobileNo)
         {
             return Ok(_loginservice.CheckUserLogin(MobileNo));
@@ -41,6 +43,7 @@ namespace InfinityHairartsAPI.Controllers
         }
 
 	[HttpPost("customerLoginButtomClick")]
+	[EnableRateLimiting(RequestLimits.CustomerSignIn)]
 	public async Task<IActionResult> CustomerLoginButtomClick([FromBody] LoginModal.CustomerLoginRequest modal, [FromServices] CustomerSessionRegistry registry, CancellationToken token)
 	{
 		string text = modal.MobileNo?.Trim() ?? "";
@@ -295,7 +298,9 @@ namespace InfinityHairartsAPI.Controllers
             return Ok(new
             {
                 status = "ok", apiContract = "mobile-login-reservations-v1", build = "updated-api-20261106-log-fixes",
-                instance = InstanceId, uptimeSeconds = (int)(DateTime.UtcNow - StartedAtUtc).TotalSeconds
+                instance = InstanceId, uptimeSeconds = (int)(DateTime.UtcNow - StartedAtUtc).TotalSeconds,
+                // The caller's own address as the sign-in limits see it; used to check the Cloudflare handling.
+                clientAddress = HttpContext?.Connection.RemoteIpAddress?.ToString()
             });
         }
     }

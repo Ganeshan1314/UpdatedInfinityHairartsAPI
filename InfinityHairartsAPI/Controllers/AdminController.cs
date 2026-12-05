@@ -1,5 +1,6 @@
 ﻿using InfinityHairartsAPI.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using InfinityHairartsAPI.Modals;
 using Microsoft.Data.SqlClient;
 using System.ComponentModel.DataAnnotations;
@@ -72,6 +73,7 @@ namespace InfinityHairartsAPI.Controllers
         }
 
         [HttpPost("login")]
+        [EnableRateLimiting(RequestLimits.OwnerSignIn)]
         public async Task<ActionResult<SalonOwnerLoginResponse>> Login(
             [FromBody] SalonOwnerLoginRequest request,
             CancellationToken cancellationToken)

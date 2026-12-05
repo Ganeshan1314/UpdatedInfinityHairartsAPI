@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Data.SqlClient;
 using SalonexaAdminAPI.Modals;
@@ -59,6 +60,7 @@ public class AdminController(
     }
 
     [HttpPost("login")]
+    [EnableRateLimiting(RequestLimits.OwnerSignIn)]
     public async Task<ActionResult<SalonOwnerLoginResponse>> Login(
         [FromBody] SalonOwnerLoginRequest request,
         CancellationToken cancellationToken)

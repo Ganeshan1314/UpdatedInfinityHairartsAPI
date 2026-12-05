@@ -30,6 +30,7 @@ builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddClientErrorReporting();
+builder.Services.AddSignInRateLimits();
 
 // CORS: the Capacitor/Ionic admin app. Extra origins (for example a hosted web build or
 // http://localhost:4200 for `ng serve`) come from Cors:AllowedOrigins.
@@ -106,6 +107,9 @@ builder.Services.AddSession(options =>
 });
 
 var app = builder.Build();
+
+// First, so that everything after it sees the visitor's address and not Cloudflare's.
+app.UseCloudflareVisitorAddress();
 
 if (app.Environment.IsDevelopment())
 {
