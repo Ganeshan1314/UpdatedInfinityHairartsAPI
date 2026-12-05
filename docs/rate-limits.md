@@ -24,7 +24,8 @@ Both APIs read the visitor's address from `CF-Connecting-IP`, and only when the 
 Cloudflare address. The ranges are listed in `Services/RequestLimits.cs` of each API; compare them with
 <https://www.cloudflare.com/ips/> from time to time.
 
-**Check after publishing:** open `https://<customer api>/api/Login/health` on your phone. `clientAddress`
+**Check after publishing:** open `https://<customer api>/api/Login/health` (admin:
+`https://<admin api>/api/health`) on your phone. `clientAddress`
 must be your own public address (the one a "what is my IP" page shows), not a Cloudflare address, your
 router's address or the same value for everyone. If it is not, everyone is being counted together:
 raise the limits in the settings until it is fixed.

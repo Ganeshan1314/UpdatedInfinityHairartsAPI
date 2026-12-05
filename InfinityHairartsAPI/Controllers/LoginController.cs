@@ -293,6 +293,7 @@ namespace InfinityHairartsAPI.Controllers
         private static readonly DateTime StartedAtUtc = DateTime.UtcNow;
 
         [HttpGet("health")]
+        [HttpHead("health")] // Many uptime monitors ask with HEAD.
         public IActionResult Health()
         {
             return Ok(new

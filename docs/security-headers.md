@@ -15,7 +15,7 @@ that file, so a hand-edited `web.config` on the server is replaced, as it was be
 Browsers remember the HTTPS rule, so keep the certificate valid. Lengthen the time once this has worked
 for a while.
 
-**Check after publishing:** `curl -sI https://<api>/api/Login/health` (admin: `/api/Admin/session`) should
+**Check after publishing:** `curl -sI https://<api>/api/Login/health` (admin: `/api/health`) should
 show the four headers and no `x-powered-by`.
 
 ## Swagger
