@@ -22,4 +22,18 @@ public static class SecurityHeaders
         });
         return next(context);
     });
+
+    /// <summary>
+    /// Swagger lists every route and lets anyone try them, so a published API keeps it off unless the
+    /// server's settings say "Swagger": { "Enabled": true }.
+    /// </summary>
+    public static WebApplication UseProtectedSwagger(this WebApplication app)
+    {
+        if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger:Enabled"))
+        {
+            app.UseSwagger();
+            app.UseSwaggerUI();
+        }
+        return app;
+    }
 }

@@ -52,7 +52,8 @@ admin routes.
      for everyone, or users on older builds are forced to update to a build they cannot get.
    - `Fcm`: copy the Firebase service-account file next to the admin host if owner push alerts are wanted.
    - `Cors:AllowedOrigins`: add any hosted web origin of the admin app. The Capacitor origins are built in.
-4. Browse to `/swagger` to confirm the host is up.
+4. Browse to `/api/Admin/session` to confirm the host is up: a "session has expired" reply is expected.
+   Swagger is off on published servers (see `security-headers.md`).
 5. In the admin app, change `apiUrl` in `src/environments/environment.ts` and `environment.prod.ts`
    to the new site's `/api/` URL, then rebuild the app.
 

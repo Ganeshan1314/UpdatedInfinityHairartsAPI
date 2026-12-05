@@ -119,8 +119,7 @@ if (app.Environment.IsDevelopment())
 
 app.UseMiddleware<GlobalExceptionLoggingMiddleware>();
 
-app.UseSwagger();
-app.UseSwaggerUI();
+app.UseProtectedSwagger();
 
 if (!app.Environment.IsDevelopment())
 {

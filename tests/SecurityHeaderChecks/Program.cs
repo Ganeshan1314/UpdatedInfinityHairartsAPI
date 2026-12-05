@@ -67,4 +67,34 @@ foreach (var (name, use) in apis)
     using (var plain = await Get("/ok", "api.example.com", https: false))
         Check(Header(plain, "Strict-Transport-Security") == null, name + ": the HTTPS rule is only sent over HTTPS");
 }
+// Swagger: on for a developer, off once published unless the server's settings allow it.
+var swagger = new (string Name, Func<WebApplication, WebApplication> Use)[]
+{
+    ("Customer API", app => app.UseProtectedSwagger()),
+    ("Admin API", app => Admin.SecurityHeaders.UseProtectedSwagger(app))
+};
+foreach (var (name, use) in swagger)
+    foreach (var (environment, setting, open) in new (string, string?, bool)[]
+        { ("Production", null, false), ("Production", "false", false), ("Production", "true", true), ("Development", null, true) })
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Configuration["Swagger:Enabled"] = setting;
+        builder.Services.AddEndpointsApiExplorer();
+        builder.Services.AddSwaggerGen();
+        await using var app = builder.Build();
+        use(app);
+        app.MapGet("/ok", () => "ok");
+        await app.StartAsync();
+        using var client = new HttpClient
+        {
+            BaseAddress = new Uri(app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single())
+        };
+        var expected = open ? HttpStatusCode.OK : HttpStatusCode.NotFound;
+        var page = (await client.GetAsync("/swagger/index.html")).StatusCode;
+        var list = (await client.GetAsync("/swagger/v1/swagger.json")).StatusCode;
+        Check(page == expected && list == expected,
+            $"{name}: Swagger is {(open ? "on" : "off")} in {environment} with the setting {setting ?? "absent"}");
+    }
 Console.WriteLine($"{checks} checks passed.");
