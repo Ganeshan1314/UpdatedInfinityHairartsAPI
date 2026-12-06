@@ -1,7 +1,15 @@
 ﻿using InfinityHairartsAPI.Services;
 using Microsoft.Extensions.FileProviders;
+using Microsoft.AspNetCore.HttpOverrides;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Cloudflare Tunnel: recognize the original HTTPS scheme from the local proxy.
+// Retain the default trusted loopback proxies/networks; do not trust arbitrary proxies.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedProto;
+});
 
 if (builder.Configuration.GetValue("FileLogging:Enabled", true))
 {
@@ -117,6 +125,9 @@ builder.Services.AddSession(options =>
 });
 
 var app = builder.Build();
+
+// Process the original request scheme before redirecting to HTTPS.
+app.UseForwardedHeaders();
 
 if (app.Environment.IsDevelopment())
 {
