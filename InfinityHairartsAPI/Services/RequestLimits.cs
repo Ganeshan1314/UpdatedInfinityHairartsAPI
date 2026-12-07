@@ -43,7 +43,8 @@ public static class RequestLimits
     /// <summary>
     /// Behind Cloudflare every request arrives from a Cloudflare address, which would count different people
     /// together. Cloudflare sends the visitor's address in CF-Connecting-IP; it is believed only when the
-    /// request really comes from Cloudflare, so nobody else can invent an address.
+    /// request really comes from Cloudflare, or from this machine itself (the Cloudflare Tunnel program
+    /// runs here and passes the header on from the loopback address), so nobody else can invent an address.
     /// </summary>
     public static IApplicationBuilder UseCloudflareVisitorAddress(this IApplicationBuilder app)
     {
@@ -60,6 +61,9 @@ public static class RequestLimits
             var parts = range.Split('/');
             options.KnownNetworks.Add(new IPNetwork(IPAddress.Parse(parts[0]), int.Parse(parts[1], CultureInfo.InvariantCulture)));
         }
+        // Cloudflare Tunnel connects from this machine, so the peer is the loopback address, not a Cloudflare one.
+        options.KnownProxies.Add(IPAddress.Loopback);
+        options.KnownProxies.Add(IPAddress.IPv6Loopback);
         return app.UseForwardedHeaders(options);
     }
 

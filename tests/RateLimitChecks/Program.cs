@@ -92,6 +92,9 @@ try
         Check((await Call(host, "/owner", "::ffff:162.158.10.20", "203.0.113.6")).Body == "203.0.113.6", name + ": also when Cloudflare is seen as an IPv4-mapped address");
         Check((await Call(host, "/owner", "2606:4700::1", "203.0.113.7")).Body == "203.0.113.7", name + ": also from Cloudflare over IPv6");
         Check((await Call(host, "/owner", "198.51.100.7", "203.0.113.8")).Body == "198.51.100.7", name + ": an address claimed by anyone else is ignored");
+        Check((await Call(host, "/owner", "127.0.0.1", "203.0.113.9")).Body == "203.0.113.9", name + ": the visitor's address is read when the Cloudflare Tunnel on this machine passes it on");
+        Check((await Call(host, "/owner", "::1", "203.0.113.10")).Body == "203.0.113.10", name + ": also from the IPv6 loopback address");
+        Check((await Call(host, "/owner", "192.168.1.60", "203.0.113.11")).Body == "192.168.1.60", name + ": another machine on the network cannot claim an address");
 
         Check(await Allowed(host, "/owner", 12, cloudflare, _ => "203.0.113.20") == 10, name + ": an owner sign-in allows 10 tries");
         var refused = await Call(host, "/owner", cloudflare, "203.0.113.20");

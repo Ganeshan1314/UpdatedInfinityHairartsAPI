@@ -21,7 +21,8 @@ Successful tries count too. The first two can be changed in the server's `appset
 ## Visitor address behind Cloudflare
 
 Both APIs read the visitor's address from `CF-Connecting-IP`, and only when the connection comes from a
-Cloudflare address. The ranges are listed in `Services/RequestLimits.cs` of each API; compare them with
+Cloudflare address or from the server itself (the Cloudflare Tunnel program connects from the loopback
+address, `127.0.0.1`, so that is trusted too; other machines on the network are not). The ranges are listed in `Services/RequestLimits.cs` of each API; compare them with
 <https://www.cloudflare.com/ips/> from time to time.
 
 **Check after publishing:** open `https://<customer api>/api/Login/health` (admin:
