@@ -4,7 +4,6 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Dapper;
 using SalonexaAdminAPI.Services;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
 
@@ -15,8 +14,6 @@ namespace SalonexaAdminAPI.Controllers;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class OwnerProfileController(IConfiguration configuration) : ControllerBase
 {
-    private readonly PasswordHasher<string> hasher = new();
-
     [HttpGet]
     public async Task<IActionResult> Get(CancellationToken token)
     {
@@ -70,9 +67,8 @@ public sealed class OwnerProfileController(IConfiguration configuration) : Contr
         if (!Verify(credential, request.CurrentPassword)) return IncorrectPassword();
         if (string.Equals(userName, credential.UserName, StringComparison.Ordinal))
             return BadRequest(new { message = "Choose a different username." });
-        // A fresh salt changes the authentication stamp, revoking other tickets
-        // while preserving the current password for the new username.
-        var passwordHash = hasher.HashPassword(userName, request.CurrentPassword);
+        // The password itself does not change; keep it as the new username's credential.
+        var passwordHash = request.CurrentPassword;
         try
         {
             var changed = await connection.ExecuteAsync(new CommandDefinition("""
@@ -106,7 +102,7 @@ public sealed class OwnerProfileController(IConfiguration configuration) : Contr
         if (!Verify(credential, request.CurrentPassword)) return IncorrectPassword();
         if (string.Equals(request.CurrentPassword, request.NewPassword, StringComparison.Ordinal))
             return BadRequest(new { message = "Choose a different password." });
-        var passwordHash = hasher.HashPassword(credential.UserName, request.NewPassword);
+        var passwordHash = request.NewPassword; // Stored as plain text, not hashed.
         var changed = await connection.ExecuteAsync(new CommandDefinition("""
             UPDATE SO SET PasswordHash=@passwordHash, UpdatedUtc=SYSUTCDATETIME()
             FROM dbo.SalonOwner AS SO
@@ -149,11 +145,9 @@ public sealed class OwnerProfileController(IConfiguration configuration) : Contr
         return stamp == SalonOwnerPersistentSignIn.RestoredOwner(HttpContext)?.AuthenticationStamp ? credential : null;
     }
 
-    private bool Verify(Credential credential, string password)
-    {
-        try { return hasher.VerifyHashedPassword(credential.UserName, credential.PasswordHash, password) != PasswordVerificationResult.Failed; }
-        catch (Exception exception) when (exception is FormatException or ArgumentException) { return false; }
-    }
+    // Passwords are stored as plain text, not hashed.
+    private static bool Verify(Credential credential, string password) =>
+        string.Equals(credential.PasswordHash, password, StringComparison.Ordinal);
 
     private static Task<AdminDetails?> ReadProfile(SqlConnection connection, Guid ownerId, Guid salonId, CancellationToken token) =>
         connection.QuerySingleOrDefaultAsync<AdminDetails>(new CommandDefinition("""

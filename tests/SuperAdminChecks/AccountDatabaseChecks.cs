@@ -1,7 +1,6 @@
 using System.Security.Claims;
 using Dapper;
 using InfinityHairartsAPI.Services;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
 
@@ -19,16 +18,16 @@ internal static class AccountDatabaseChecks
             ["ConnectionStrings:dbconnection"] = connectionString,
             // Old environment credentials must not act as a fallback.
             ["SuperAdmin:UserName"] = "environment-owner",
-            ["SuperAdmin:PasswordHash"] = new PasswordHasher<string>().HashPassword("environment-owner", "environment-password")
+            ["SuperAdmin:PasswordHash"] = "environment-password"
         }).Build();
         var store = new SuperAdminAccountStore(configuration);
         var auth = new SuperAdminAuthentication(store);
         const string password = "fixture-account-password";
-        var hash = new PasswordHasher<string>().HashPassword("application-owner", password);
+        var hash = password; // Stored as plain text, not hashed.
         var id = await store.CreateAsync("application-owner", "Application owner", hash, default);
         var account = (await store.FindByIdAsync(id, default))!;
         Check(account.UserName == "application-owner" && account.IsActive && account.Role == "SuperAdmin", "The dedicated table stores its own account, active state and fixed role");
-        Check(account.PasswordHash == hash && account.PasswordHash != password, "Only the Identity password hash is stored");
+        Check(account.PasswordHash == password, "The password is stored as plain text");
         Check((await store.FindByUserNameAsync("application-owner", default))?.SuperAdminID == id, "Username lookup maps the persisted account");
         Check(await store.FindByUserNameAsync("Application-owner", default) is null, "Username matching is case-sensitive");
         await connection.ExecuteAsync(script);
@@ -55,7 +54,7 @@ internal static class AccountDatabaseChecks
         await connection.ExecuteAsync("UPDATE dbo.SuperAdmin SET IsActive = 0 WHERE SuperAdminID = @id", new { id });
         Check(await auth.ValidateAsync(principal, default) is null && await auth.AuthenticateAsync(new() { UserName = "application-owner", Password = password }, default) is null,
             "Disabling the account blocks both sign-in and existing sessions");
-        var replacementHash = new PasswordHasher<string>().HashPassword("application-owner", "replacement-password");
+        var replacementHash = "replacement-password"; // Stored as plain text, not hashed.
         await connection.ExecuteAsync("UPDATE dbo.SuperAdmin SET IsActive = 1, PasswordHash = @replacementHash WHERE SuperAdminID = @id", new { id, replacementHash });
         Check(await auth.ValidateAsync(principal, default) is null, "Changing the password hash revokes existing tickets");
         Check(!await store.MarkLoginAsync(account, default), "A concurrent credential change rejects the stale login write");
@@ -66,7 +65,7 @@ internal static class AccountDatabaseChecks
         Check(await auth.ValidateAsync(principal, default) is null && (await auth.ValidateAsync(Principal(second), default))?.SuperAdminID == secondId,
             "Deleting one account does not affect another administrator");
         await connection.ExecuteAsync("UPDATE dbo.SuperAdmin SET PasswordHash = N'invalid hash' WHERE SuperAdminID = @secondId", new { secondId });
-        Check(await auth.AuthenticateAsync(new() { UserName = "second-owner", Password = password }, default) is null, "Malformed password hashes fail authentication");
+        Check(await auth.AuthenticateAsync(new() { UserName = "second-owner", Password = password }, default) is null, "A mismatched stored password fails authentication");
         Console.WriteLine($"Passed {checks} super-admin account SQL checks.");
         return checks;
     }

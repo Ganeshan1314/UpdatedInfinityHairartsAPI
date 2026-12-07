@@ -4,7 +4,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.Cookies;
-using Microsoft.AspNetCore.Identity;
 
 namespace SalonexaAdminAPI.Services;
 
@@ -55,15 +54,9 @@ public sealed class SuperAdminAuthentication(ISuperAdminAccountStore accounts)
         return new(SessionFor(account!), StampFor(account!));
     }
 
-    private static bool Verify(SuperAdminAccount account, string password)
-    {
-        try
-        {
-            return new PasswordHasher<string>().VerifyHashedPassword(account.UserName, account.PasswordHash, password)
-                != PasswordVerificationResult.Failed;
-        }
-        catch (FormatException) { return false; }
-    }
+    // Passwords are stored as plain text for this account, not hashed.
+    private static bool Verify(SuperAdminAccount account, string password) =>
+        string.Equals(account.PasswordHash, password, StringComparison.Ordinal);
 
     // The new hash changes the sign-in stamp, so every ticket issued before it stops working.
     public async Task<SuperAdminPasswordResult> ChangePasswordAsync(Guid superAdminId, SuperAdminPasswordChange request,
@@ -75,8 +68,8 @@ public sealed class SuperAdminAuthentication(ISuperAdminAccountStore accounts)
         if (string.IsNullOrWhiteSpace(request.NewPassword)
             || string.Equals(request.CurrentPassword, request.NewPassword, StringComparison.Ordinal))
             return SuperAdminPasswordResult.Unchanged;
-        var passwordHash = new PasswordHasher<string>().HashPassword(account!.UserName, request.NewPassword);
-        return await accounts.ChangePasswordAsync(account, passwordHash, cancellationToken)
+        // Stored as plain text, not hashed.
+        return await accounts.ChangePasswordAsync(account!, request.NewPassword, cancellationToken)
             ? SuperAdminPasswordResult.Changed : SuperAdminPasswordResult.AccountChanged;
     }
 

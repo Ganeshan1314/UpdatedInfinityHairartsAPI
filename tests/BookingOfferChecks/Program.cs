@@ -555,7 +555,7 @@ try
     }
     const string testPassword = "test-only-password";
     var account = new Admin.SuperAdminAccount(Guid.NewGuid(), "tester", "Tester",
-        new Microsoft.AspNetCore.Identity.PasswordHasher<string>().HashPassword("tester", testPassword),
+        testPassword, // Stored as plain text, not hashed.
         Admin.SuperAdminAuthentication.Role, true);
     using var adminClient = await Start(builder =>
     {

@@ -158,7 +158,7 @@ static async Task RunAsync()
             FROM dbo.SalonOwner o JOIN dbo.SalonMaster m ON m.SalonMasterID = o.SalonMasterID WHERE o.UserName = N'newowner'
             """);
         Check(row.IsVisibleToCustomers == false && row.IsActive == true, "A new salon is active but hidden from customers until approved");
-        Check(row.PasswordHash != "Str0ngPass!" && ((string)row.PasswordHash).Length > 40, "The password is stored hashed, never as plain text");
+        Check(row.PasswordHash == "Str0ngPass!", "The password is stored as plain text, not hashed");
         Check(((string)row.SalonAddress).Contains("620001") && ((string)row.SalonAddress).Contains("Rasampalayam"), "The saved address includes the city and PIN code");
         Check(Photos() == 1 && Regex.IsMatch((string)row.ImagePath, @"^/SalonImages/[a-f0-9]{32}/[a-f0-9]{32}\.png$"), "The salon photo is stored under a generated name");
         var photoUrl = (string)row.ImagePath;

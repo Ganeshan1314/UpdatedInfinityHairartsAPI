@@ -4,7 +4,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.Cookies;
-using Microsoft.AspNetCore.Identity;
 
 namespace InfinityHairartsAPI.Services;
 
@@ -38,12 +37,8 @@ public sealed class SuperAdminAuthentication(ISuperAdminAccountStore accounts)
     {
         var account = await accounts.FindByUserNameAsync(request.UserName.Trim(), cancellationToken);
         if (!CanSignIn(account)) return null;
-        try
-        {
-            if (new PasswordHasher<string>().VerifyHashedPassword(account!.UserName, account.PasswordHash, request.Password)
-                == PasswordVerificationResult.Failed) return null;
-        }
-        catch (FormatException) { return null; }
+        // Passwords are stored as plain text for this account, not hashed.
+        if (!string.Equals(account!.PasswordHash, request.Password, StringComparison.Ordinal)) return null;
         if (!await accounts.MarkLoginAsync(account!, cancellationToken)) return null;
         return new(SessionFor(account!), StampFor(account!));
     }

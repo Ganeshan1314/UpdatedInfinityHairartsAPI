@@ -12,14 +12,31 @@ It preserves existing visibility flags; if the column is missing it adds
 `getActiveSalonsByLocation` to exclude hidden/inactive salons from customer listings.
 Review and approve existing hidden salons through the dashboard after deployment.
 
-Run `dotnet run --project tools/SuperAdminPassword/SuperAdminPassword.csproj` in an
-interactive terminal. Enter a new password of 12–256 characters twice; input is
-hidden. Save the generated hash as the API server environment variable
-`SuperAdmin__PasswordHash`. Set `SuperAdmin__UserName` and optionally
-`SuperAdmin__DisplayName` on that server, then restart the API. No account is
-enabled until username and hash are configured. Do not store these values in
-frontend configuration or source control. The login uses the entered password,
-not the generated hash. Usernames are case-sensitive.
+Accounts live only in `dbo.SuperAdmin`; there is no environment-variable fallback
+(`SuperAdmin__PasswordHash`/`SuperAdmin__UserName`, from an older version of this
+tool, are not read by the current API). Create an account with
+`dotnet run --project tools/SuperAdminAccount -- create`, or reset one below.
+Usernames are case-sensitive.
+
+**Passwords are stored as plain text in `dbo.SuperAdmin.PasswordHash`, not
+hashed or encrypted** (changed 2026-12-07, at the application owner's request).
+Anyone who can read that table, a backup, or a log can read every super admin's
+and every salon owner's password as typed. Treat database access, backups and
+logs accordingly.
+
+## Resetting a forgotten super admin password
+
+Run `dotnet run --project tools/SuperAdminAccount -- reset`, then enter the
+username and the new password (12-256 characters) twice.
+
+- **Local database:** the password is updated straight away.
+- **Server database:** the tool does not connect to it. It prints one
+  `UPDATE dbo.SuperAdmin ...` statement; run that on the server (SSMS or sqlcmd)
+  against the Salonexa database and check it reports `(1 row affected)`.
+
+The statement, and the terminal it was printed in, contain the password itself
+in plain text; clear scrollback/history after running it. Every device signed in
+as that account is signed out. `-- list` shows the usernames.
 
 The API issues `Salonexa.SuperAdmin`, a secure HTTP-only cookie using a separate
 authentication scheme and the existing persisted data-protection key ring. It has

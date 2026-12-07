@@ -1,7 +1,6 @@
 using System.Data;
 using System.Threading.RateLimiting;
 using Dapper;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using SalonexaAdminAPI.Modals;
 
@@ -11,7 +10,6 @@ namespace SalonexaAdminAPI.Services;
 public sealed class SalonOwnerRegistrationService(IConfiguration configuration, SalonImageStore images)
 {
     public const string RateLimitPolicy = "owner-signup";
-    private readonly PasswordHasher<string> hasher = new();
 
     public async Task<SignupResult> SignupAsync(SalonOwnerSignupRequest request, CancellationToken cancellationToken)
     {
@@ -39,7 +37,7 @@ public sealed class SalonOwnerRegistrationService(IConfiguration configuration, 
                 SalonMasterID = salonId,
                 OwnerName = request.OwnerName.Trim(),
                 UserName = userName,
-                PasswordHash = hasher.HashPassword(userName, request.Password),
+                PasswordHash = request.Password, // Stored as plain text, not hashed.
                 SalonName = request.SalonName.Trim(),
                 request.LocationMasterID,
                 EmailAddress = request.EmailAddress.Trim(),

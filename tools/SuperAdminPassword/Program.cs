@@ -1,16 +1,17 @@
-using Microsoft.AspNetCore.Identity;
-
-Console.Write("New super admin password (12–256 characters): ");
+// Superseded by `dotnet run --project tools/SuperAdminAccount -- reset` (and -- create), which
+// write straight to the database or print ready-to-run SQL. Kept only for the plain-text value
+// itself, which dbo.SuperAdmin.PasswordHash now stores as entered: no hashing happens anywhere.
+Console.Write("New super admin password (12-256 characters): ");
 var password = ReadPassword();
 Console.Write("Confirm password: ");
 var confirmation = ReadPassword();
 if (password.Length is < 12 or > 256 || password != confirmation)
 {
-    Console.Error.WriteLine("Passwords must match and contain 12–256 characters.");
+    Console.Error.WriteLine("Passwords must match and contain 12-256 characters.");
     return 1;
 }
-Console.WriteLine("PasswordHash for dbo.SuperAdmin (keep the hash private):");
-Console.WriteLine(new PasswordHasher<string>().HashPassword("super-admin", password));
+Console.WriteLine("PasswordHash for dbo.SuperAdmin (this is the password itself, stored as plain text; keep it private):");
+Console.WriteLine(password);
 return 0;
 
 static string ReadPassword()

@@ -6,7 +6,6 @@ using InfinityHairartsAPI.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.DataProtection;
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [], EnvironmentName = "Development" });
@@ -130,7 +129,7 @@ try
     using (var response = await Send(HttpMethod.Post, "/api/SuperAdmin/logout")) Check(response.StatusCode == HttpStatusCode.NoContent, "Sign out succeeds");
     using (var response = await Send(HttpMethod.Get, "/api/SuperAdmin/session")) Check(response.StatusCode == HttpStatusCode.Unauthorized, "The signed-out browser cannot restore its session");
     using (var response = await Send(HttpMethod.Post, "/api/SuperAdmin/login", credentials)) Check(response.IsSuccessStatusCode, "The owner can sign in again");
-    accounts.Account = accounts.Account! with { PasswordHash = new PasswordHasher<string>().HashPassword("platform-owner", "rotated-password-456") };
+    accounts.Account = accounts.Account! with { PasswordHash = "rotated-password-456" }; // Stored as plain text, not hashed.
     using (var response = await Send(HttpMethod.Get, "/api/SuperAdmin/session")) Check(response.StatusCode == HttpStatusCode.Unauthorized, "Credential rotation revokes existing tickets");
     accounts.Account = null;
     using (var response = await Send(HttpMethod.Post, "/api/SuperAdmin/login", credentials)) Check(response.StatusCode == HttpStatusCode.Unauthorized, "A missing database account cannot sign in");
@@ -165,7 +164,7 @@ sealed class FixtureDashboard : ISuperAdminDashboard
 sealed class FixtureSuperAdminAccounts : ISuperAdminAccountStore
 {
     public SuperAdminAccount? Account = new(Guid.NewGuid(), "platform-owner", "Application owner",
-        new PasswordHasher<string>().HashPassword("platform-owner", "fixture-password-123"), "SuperAdmin", true);
+        "fixture-password-123", "SuperAdmin", true); // Stored as plain text, not hashed.
     public Task<SuperAdminAccount?> FindByUserNameAsync(string userName, CancellationToken cancellationToken) =>
         Task.FromResult(Account?.UserName == userName ? Account : null);
     public Task<SuperAdminAccount?> FindByIdAsync(Guid id, CancellationToken cancellationToken) =>

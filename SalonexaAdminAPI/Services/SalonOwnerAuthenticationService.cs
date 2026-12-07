@@ -1,6 +1,5 @@
 using Dapper;
 using SalonexaAdminAPI.Modals;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using System.Data;
 using System.Security.Cryptography;
@@ -11,8 +10,6 @@ namespace SalonexaAdminAPI.Services;
 public sealed class SalonOwnerAuthenticationService : ISalonOwnerAuthenticationService
 {
     private readonly string _connectionString;
-    private readonly PasswordHasher<SalonOwnerCredentialRecord> _passwordHasher = new();
-
     public SalonOwnerAuthenticationService(IConfiguration configuration)
     {
         _connectionString = configuration.GetConnectionString("dbconnection")
@@ -42,12 +39,8 @@ public sealed class SalonOwnerAuthenticationService : ISalonOwnerAuthenticationS
             return null;
         }
 
-        var verificationResult = _passwordHasher.VerifyHashedPassword(
-            credential,
-            credential.PasswordHash,
-            request.Password);
-
-        if (verificationResult == PasswordVerificationResult.Failed)
+        // Passwords are stored as plain text for salon owners, not hashed.
+        if (!string.Equals(credential.PasswordHash, request.Password, StringComparison.Ordinal))
         {
             return null;
         }
@@ -89,7 +82,7 @@ public sealed class SalonOwnerAuthenticationService : ISalonOwnerAuthenticationS
             UserName = request.UserName.Trim()
         };
 
-        var passwordHash = _passwordHasher.HashPassword(credential, request.Password);
+        var passwordHash = request.Password;
 
         await using var connection = new SqlConnection(_connectionString);
         var createdOwner = await connection.QuerySingleAsync<SalonOwnerCredentialRecord>(
