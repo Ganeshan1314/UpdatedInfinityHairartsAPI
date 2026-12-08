@@ -40,10 +40,15 @@ try
         CREATE TABLE dbo.SalonOwner(SalonOwnerID uniqueidentifier PRIMARY KEY, SalonMasterID uniqueidentifier, IsActive bit);
         CREATE TABLE dbo.CustomerRegistration(CustomerID uniqueidentifier PRIMARY KEY, FirstName nvarchar(150), LastName nvarchar(150));
         CREATE TABLE dbo.SeatBookingDetails(SeatBookingDetailsID uniqueidentifier PRIMARY KEY, CustomerID uniqueidentifier,
-            SalonMasterID uniqueidentifier, BookingDate date, SeatCount int, BookingStatusMasterID int);
+            SalonMasterID uniqueidentifier, BookingDate date, SeatCount int, BookingStatusMasterID int,
+            CompletionStatus nvarchar(16) NOT NULL DEFAULT N'Pending');
         CREATE TABLE dbo.TimeAllocation(TimeAllocationID uniqueidentifier PRIMARY KEY, FullTiming time);
         CREATE TABLE dbo.CustomerTimeSelection(TimeSelectionID uniqueidentifier PRIMARY KEY, CustomerID uniqueidentifier,
             SeatBookingDetailsID uniqueidentifier, TimeAllocationID uniqueidentifier);
+        CREATE TABLE dbo.HairCut_Item_List(HairCut_Item_ID uniqueidentifier, HairCut_Item_Name nvarchar(150));
+        CREATE TABLE dbo.HairCut_Item_Bill_Master(UniqueBillID uniqueidentifier, SeatBookingDetailsID uniqueidentifier,
+            BillIDTotalAmount decimal(18,2) NULL, IsDeleted bit);
+        CREATE TABLE dbo.HairCut_Item_Customer_Bill(UniqueBillID uniqueidentifier, HairCut_Item_ID uniqueidentifier, HairCut_Item_Total decimal(18,2), IsDeleted bit);
         """);
     var salon = Guid.NewGuid(); var otherSalon = Guid.NewGuid(); var owner = Guid.NewGuid(); var otherOwner = Guid.NewGuid();
     var colleague = Guid.NewGuid(); var customer = Guid.NewGuid(); var slot = Guid.NewGuid();
@@ -52,9 +57,10 @@ try
         INSERT dbo.SalonOwner VALUES(@owner,@salon,1),(@colleague,@salon,1),(@otherOwner,@otherSalon,1);
         INSERT dbo.CustomerRegistration VALUES(@customer,N'Booking',N'Customer');
         INSERT dbo.TimeAllocation VALUES(@slot,'15:30');
-        INSERT dbo.SeatBookingDetails VALUES(NEWID(),@customer,@salon,'20261106',1,2);
+        INSERT dbo.SeatBookingDetails(SeatBookingDetailsID,CustomerID,SalonMasterID,BookingDate,SeatCount,BookingStatusMasterID) VALUES(NEWID(),@customer,@salon,'20261106',1,2);
         """, new { salon, otherSalon, owner, colleague, otherOwner, customer, slot });
-    var migration = await File.ReadAllTextAsync(Path.Combine(root, "InfinityHairartsAPI", "Database", "OwnerBookingNotifications.sql"));
+    var migration = await File.ReadAllTextAsync(Path.Combine(root, "InfinityHairartsAPI", "Database", "OwnerBookingNotifications.sql"))
+        + "\nGO\n" + await File.ReadAllTextAsync(Path.Combine(root, "InfinityHairartsAPI", "Database", "CustomerBookingCancel.sql"));
     async Task Migrate() {
         foreach (var batch in Regex.Split(migration, @"^\s*GO\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
             if (!string.IsNullOrWhiteSpace(batch)) await db.ExecuteAsync(batch);
@@ -76,7 +82,7 @@ try
     async Task<Guid> Draft() {
         var id = Guid.NewGuid();
         await db.ExecuteAsync("""
-            INSERT dbo.SeatBookingDetails VALUES(@id,@customer,@salon,'20261106',1,1);
+            INSERT dbo.SeatBookingDetails(SeatBookingDetailsID,CustomerID,SalonMasterID,BookingDate,SeatCount,BookingStatusMasterID) VALUES(@id,@customer,@salon,'20261106',1,1);
             INSERT dbo.CustomerTimeSelection VALUES(NEWID(),@customer,@id,@slot);
             """, new { id, customer, salon, slot });
         return id;
@@ -84,12 +90,30 @@ try
     async Task Confirm(Guid id) => await db.ExecuteAsync("UPDATE dbo.SeatBookingDetails SET BookingStatusMasterID=2 WHERE SeatBookingDetailsID=@id", new { id });
     var booking = await Draft();
     Check((await store.GetInboxAsync(owner, salon, default)).UnreadCount == 0, "Temporary seat and time selections do not notify the admin");
+    // Bill lines are copied in before the booking is confirmed, so the alert can name the services and the amount.
+    var beard = Guid.NewGuid(); var cut = Guid.NewGuid(); var bill = Guid.NewGuid();
+    await db.ExecuteAsync("""
+        INSERT dbo.HairCut_Item_List VALUES(@beard,N'Beard Trim'),(@cut,N'Haircut');
+        INSERT dbo.HairCut_Item_Bill_Master VALUES(@bill,@booking,NULL,0);
+        INSERT dbo.HairCut_Item_Customer_Bill VALUES(@bill,@beard,100,0),(@bill,@cut,300,0);
+        """, new { beard, cut, bill, booking });
     await Confirm(booking);
     var firstInbox = await store.GetInboxAsync(owner, salon, default);
     Check(firstInbox.Items.Count == 1 && firstInbox.UnreadCount == 1 && firstInbox.Items[0].SeatBookingDetailsID == booking,
         "Booking confirmation persists a new admin inbox alert");
     Check(firstInbox.Items[0].CustomerName == "Booking Customer" && firstInbox.Items[0].StartTime == TimeSpan.FromHours(15.5),
         "The alert includes the booked customer, date, seat count and appointment time");
+    Check(firstInbox.Items[0].ServiceNames == "Beard Trim, Haircut" && firstInbox.Items[0].ServiceCount == 2 && firstInbox.Items[0].TotalAmount == 400m,
+        "The alert records the booked services and the total amount");
+    Check(OwnerBookingText.Body("Ganeshan", "Beard Trim", 1, 100m, new DateTime(2026, 11, 6), TimeSpan.FromHours(18), 1, new DateTime(2026, 11, 6))
+            == "Ganeshan booked Beard Trim, 6:00 PM · ₹100"
+        && OwnerBookingText.Body("Ganeshan", "Beard Trim, Haircut", 2, 400m, new DateTime(2026, 11, 7), TimeSpan.FromHours(18), 1, new DateTime(2026, 11, 6))
+            == "Ganeshan booked Beard Trim & Haircut, 7 Nov, 6:00 PM · ₹400"
+        && OwnerBookingText.Body("Ganeshan", "A, B, C", 3, 90.5m, new DateTime(2026, 11, 6), null, 1, new DateTime(2026, 11, 6))
+            == "Ganeshan booked A +2 more · ₹90.5"
+        && OwnerBookingText.Body("Ganeshan", null, null, null, new DateTime(2026, 11, 6), TimeSpan.FromHours(18), 2, new DateTime(2026, 11, 6))
+            == "Ganeshan booked 2 seat(s), 6:00 PM",
+        "The alert text reads as the owner's new-booking message, with a short form for older bookings");
     Check(await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.OwnerBookingPushDelivery") == 2, "Only the matching salon's two phones receive queued pushes");
     await Confirm(booking);
     Check((await store.GetInboxAsync(owner, salon, default)).Items.Count == 1, "Repeated confirmation does not create duplicate alerts");
@@ -205,6 +229,47 @@ try
     using (var response = await Send(HttpMethod.Post, "/api/Admin/logout", new { pushToken = "fixture-api-phone-token" }))
         Check(response.IsSuccessStatusCode && !await db.QuerySingleAsync<bool>("SELECT IsActive FROM dbo.OwnerPushDevice WHERE DeviceToken='fixture-api-phone-token'"), "Online sign-out revokes the phone token");
     using (var response = await Send(HttpMethod.Get, api)) Check(response.StatusCode == HttpStatusCode.Unauthorized, "Signed-out owners cannot restore the inbox");
+    // --- A customer cancelling their own upcoming booking ---
+    var morning = new DateTime(2026, 11, 6, 10, 0, 0);
+    async Task<string> Cancel(Guid id, Guid who, DateTime now) =>
+        await db.QuerySingleAsync<string>("dbo.CancelCustomerBooking",
+            new { CustomerID = who, SeatBookingDetailsID = id, NowLocal = now, MinimumMinutes = 60 }, commandType: CommandType.StoredProcedure);
+    async Task Bill(Guid id) {
+        var line = Guid.NewGuid(); var bill = Guid.NewGuid(); var item = Guid.NewGuid();
+        await db.ExecuteAsync("""
+            INSERT dbo.HairCut_Item_List VALUES(@item,N'Beard Trim');
+            INSERT dbo.HairCut_Item_Bill_Master VALUES(@bill,@id,NULL,0);
+            INSERT dbo.HairCut_Item_Customer_Bill VALUES(@bill,@item,100,0);
+            """, new { item, bill, id });
+    }
+    var cancelled = await Draft(); await Bill(cancelled); await Confirm(cancelled);
+    Check(await Cancel(cancelled, Guid.NewGuid(), morning) == "NotFound", "Another customer cannot cancel the booking");
+    Check(await Cancel(cancelled, customer, new DateTime(2026, 11, 6, 14, 45, 0)) == "TooLate", "A booking starting within the hour cannot be cancelled");
+    Check(await db.QuerySingleAsync<int>("SELECT BookingStatusMasterID FROM dbo.SeatBookingDetails WHERE SeatBookingDetailsID=@cancelled", new { cancelled }) == 2,
+        "A refused cancellation leaves the booking confirmed");
+    await store.RegisterAsync(owner, "fixture-cancel-phone-token", default);
+    var alertsBefore = (await store.GetInboxAsync(owner, salon, default)).Items.Count;
+    Check(await Cancel(cancelled, customer, morning) == "Cancelled", "The customer can cancel an upcoming booking");
+    Check(await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.CustomerTimeSelection WHERE SeatBookingDetailsID=@cancelled", new { cancelled }) == 0
+        && await db.QuerySingleAsync<int>("SELECT BookingStatusMasterID FROM dbo.SeatBookingDetails WHERE SeatBookingDetailsID=@cancelled", new { cancelled }) == 1
+        && await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.HairCut_Item_Bill_Master WHERE SeatBookingDetailsID=@cancelled AND IsDeleted=0", new { cancelled }) == 0,
+        "Cancelling frees the times, retires the bill and reopens the booking");
+    Check(await Cancel(cancelled, customer, morning) == "NotFound", "A booking cannot be cancelled twice");
+    var inboxAfter = await store.GetInboxAsync(owner, salon, default);
+    var cancelNote = inboxAfter.Items.FirstOrDefault(item => item.SeatBookingDetailsID == cancelled && item.Kind == "Cancelled");
+    Check(inboxAfter.Items.Count == alertsBefore + 1 && cancelNote is { ServiceNames: "Beard Trim", TotalAmount: 100m, StartTime: { } t } && t == TimeSpan.FromHours(15.5),
+        "The salon owner gets a cancellation alert with the service, amount and time");
+    Check(OwnerBookingText.Body("Ganeshan", "Beard Trim", 1, 100m, new DateTime(2026, 11, 6), TimeSpan.FromHours(18), 1, new DateTime(2026, 11, 6), "Cancelled")
+        == "Ganeshan cancelled Beard Trim, 6:00 PM · ₹100" && OwnerBookingText.TitleFor("Cancelled") == "Booking Cancelled",
+        "The cancellation alert reads as the owner's message");
+    var cancelDeliveries = await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.OwnerBookingPushDelivery d JOIN dbo.OwnerBookingNotification n ON n.NotificationID=d.NotificationID WHERE n.Kind='Cancelled'");
+    var activePhones = await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.OwnerPushDevice p JOIN dbo.SalonOwner o ON o.SalonOwnerID=p.SalonOwnerID WHERE p.IsActive=1 AND o.IsActive=1 AND o.SalonMasterID=@salon", new { salon });
+    Check(cancelDeliveries == activePhones && activePhones > 0, $"The cancellation is queued to each of the salon's phones (found {cancelDeliveries}; phones {activePhones})");
+    // The same booking row is reused when the customer books again, and the owner must hear about that too.
+    await db.ExecuteAsync("INSERT dbo.CustomerTimeSelection VALUES(NEWID(),@customer,@cancelled,@slot)", new { customer, cancelled, slot });
+    await Bill(cancelled); await Confirm(cancelled);
+    var rebooked = (await store.GetInboxAsync(owner, salon, default)).Items.Count(item => item.SeatBookingDetailsID == cancelled);
+    Check(rebooked == 3, "Booking again after a cancellation alerts the owner again");
     Console.WriteLine($"Passed {checks} owner booking SQL/HTTP/worker checks. No live pushes were sent.");
 }
 finally

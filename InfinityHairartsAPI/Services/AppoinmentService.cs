@@ -536,6 +536,33 @@ namespace InfinityHairartsAPI.Services
         }
         // Confirmed booking info (haircut item name, date/time) survives even after the
         // session cart is cleared, since it is looked up by UniqueBillID rather than the live cart.
+        // Cancels one of this customer's own upcoming bookings. Returns "Cancelled", "TooLate" (the visit
+        // is inside the cut-off, 60 minutes unless BookingCancellation:MinutesBefore says otherwise),
+        // "NotFound", "Session Expired" or "Error".
+        public string cancelCustomerBooking(Guid bookingId)
+        {
+            try
+            {
+                Guid CustomerID = getSessionvalueCustomerID();
+                if (CustomerID == Guid.Empty) return "Session Expired";
+                if (bookingId == Guid.Empty) return "NotFound";
+                var minutes = _configuration.GetValue("BookingCancellation:MinutesBefore", 60);
+                using var db = DBConnection();
+                var result = db.QuerySingle<string>("dbo.CancelCustomerBooking", new
+                {
+                    CustomerID,
+                    SeatBookingDetailsID = bookingId,
+                    NowLocal = CustomerBookingRules.Now,
+                    MinimumMinutes = Math.Max(0, minutes)
+                }, commandType: CommandType.StoredProcedure, commandTimeout: 15);
+                return result;
+            }
+            catch (Exception ex)
+            {
+                new LogError().Error(ex);
+                return "Error";
+            }
+        }
         public Tuple<string, List<Dictionary<string, object>>> getCustomerBookingDetails()
         {
             string Message = string.Empty;

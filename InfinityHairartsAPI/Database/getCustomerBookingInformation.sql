@@ -35,5 +35,6 @@ BEGIN
     ON Completion.SeatBookingDetailsID = BM.SeatBookingDetailsID
     AND Completion.TimeAllocationID = CT.TimeAllocationID
   WHERE SB.CustomerID = @CustomerID
+    AND ISNULL(BM.IsDeleted, 0) = 0 -- a cancelled booking's bill is retired
   ORDER BY SB.BookingDate DESC, BM.UniqueBillID DESC;
 END

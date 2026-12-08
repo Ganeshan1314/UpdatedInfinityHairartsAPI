@@ -302,6 +302,16 @@ public class AppoinmentController : ControllerBase
 		return new JsonResult(_appoinmentService.getCustomerCart());
 	}
 
+	public sealed record CancelBookingRequest(Guid BookingId);
+
+	// A customer cancels their own upcoming booking; the time is freed and the owner is told.
+	[HttpPost("cancelCustomerBooking")]
+	public ActionResult cancelCustomerBooking([FromBody] CancelBookingRequest request)
+	{
+		var status = _appoinmentService.cancelCustomerBooking(request?.BookingId ?? Guid.Empty);
+		return new JsonResult(new { status });
+	}
+
 	[HttpPost("getCustomerBookingDetails")]
 	public ActionResult getCustomerBookingDetails()
 	{
