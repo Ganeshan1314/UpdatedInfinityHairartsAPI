@@ -32,6 +32,9 @@ BEGIN
     WHERE CreatedBy = @CustomerID
       AND SeatBookingDetailsID = @SeatBookingDetailsID
       AND ISNULL(IsDeleted, 0) = 0
+      -- A bill already flagged 'Clicked' is finished: the cart read hides it, so a service added to it
+      -- would never show. A booking that is reopened after a cancel gets a fresh bill instead.
+      AND ISNULL(IsNextBillClicked, '') <> 'Clicked'
     ORDER BY CreatedDate DESC;
 END;
 GO
