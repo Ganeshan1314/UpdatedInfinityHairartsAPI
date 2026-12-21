@@ -269,6 +269,16 @@ try
         && !Reminder("Salon B").Contains("Infinity"),
         "A reminder names the salon the booking is at, never another salon's name");
 
+    var start = new DateTime(2026, 12, 3, 18, 30, 0);
+    var redraws = new ReminderRedraws();
+    redraws.Add(new BookingReminderCandidate { AppointmentStartLocal = start }, start.AddMinutes(-12));
+    int Due(double minutesBefore) => redraws.TakeDue(start.AddMinutes(-minutesBefore)).Count;
+    // 11.5 is half a minute after it was added; 11 down to 0 are the worker's one-minute passes.
+    Check(Due(11.5) == 0 && Enumerable.Range(0, 12).All(pass => Due(11 - pass) == 1) && Due(-1) == 0,
+        "A countdown card is redrawn every minute, once more at the start, and never after it");
+    redraws.Add(new BookingReminderCandidate { AppointmentStartLocal = start }, start);
+    Check(Due(-10) == 0, "A reminder for an appointment that has started is not redrawn");
+
     // ----- Owner changes reach customers. -----
     await db.ExecuteAsync("UPDATE dbo.SalonHairCutItem SET IsActive=0 WHERE SalonMasterID=@salonB", new { salonB });
     await Task.Delay(TimeSpan.FromSeconds(21));

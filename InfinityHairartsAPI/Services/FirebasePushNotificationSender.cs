@@ -84,19 +84,43 @@ public sealed class FirebasePushNotificationSender : IOwnerBookingPushSender
     {
         return await SendAsync(
             tokens,
-            "Appointment reminder",
+            ReminderTitle,
             ReminderMessage(reminder),
-            new Dictionary<string, string>
-            {
-                ["type"] = "booking-reminder",
-                ["route"] = "mybooking",
-                ["bookingId"] = reminder.SeatBookingDetailsID.ToString("D"),
-                ["appointmentStart"] = reminder.AppointmentStartLocal.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture)
-            },
-            $"booking-{reminder.SeatBookingDetailsID:D}",
+            ReminderData(reminder, "booking-reminder"),
+            ReminderTag(reminder),
             cancellationToken,
             dataOnly: drawInApp);
     }
+
+    /// <summary>
+    /// Silently redraws a countdown card that is already on the phone. It has its own type so that an
+    /// app without the card ignores it instead of showing and sounding the reminder again.
+    /// </summary>
+    public Task<PushSendResult> SendReminderRedrawAsync(
+        BookingReminderCandidate reminder,
+        IReadOnlyList<string> tokens,
+        CancellationToken cancellationToken) =>
+        SendAsync(
+            tokens,
+            ReminderTitle,
+            ReminderMessage(reminder),
+            ReminderData(reminder, "booking-reminder-update"),
+            ReminderTag(reminder),
+            cancellationToken,
+            dataOnly: true,
+            redrawLifetime: ReminderRedraws.Interval);
+
+    private const string ReminderTitle = "Appointment reminder";
+
+    private static string ReminderTag(BookingReminderCandidate reminder) => $"booking-{reminder.SeatBookingDetailsID:D}";
+
+    private static Dictionary<string, string> ReminderData(BookingReminderCandidate reminder, string type) => new()
+    {
+        ["type"] = type,
+        ["route"] = "mybooking",
+        ["bookingId"] = reminder.SeatBookingDetailsID.ToString("D"),
+        ["appointmentStart"] = reminder.AppointmentStartLocal.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture)
+    };
 
     // The owner's desk-bell sound ships inside the admin app (res/raw on Android, the app bundle on iPhone).
     // Admin apps without it fall back to their default notification sound.
@@ -131,7 +155,8 @@ public sealed class FirebasePushNotificationSender : IOwnerBookingPushSender
         CancellationToken cancellationToken,
         string channelId = "booking_reminders",
         bool dataOnly = false,
-        string? sound = null)
+        string? sound = null,
+        TimeSpan? redrawLifetime = null)
     {
         if (_messaging is null)
         {
@@ -152,8 +177,15 @@ public sealed class FirebasePushNotificationSender : IOwnerBookingPushSender
                 {
                     Tokens = batch,
                     Data = new Dictionary<string, string>(data) { ["title"] = title, ["body"] = body, ["tag"] = tag },
-                    Android = new AndroidConfig { Priority = Priority.High },
-                    Apns = new ApnsConfig
+                    // A redraw that arrives late is useless, and a newer one replaces it.
+                    Android = new AndroidConfig
+                    {
+                        Priority = Priority.High,
+                        TimeToLive = redrawLifetime,
+                        CollapseKey = redrawLifetime is null ? null : tag
+                    },
+                    // iPhone shows no card, so a redraw carries no Apple alert.
+                    Apns = redrawLifetime is not null ? null : new ApnsConfig
                     {
                         Aps = new Aps
                         {

@@ -16,6 +16,37 @@ public sealed class BookingReminderOptions
     public bool DrawReminderInApp { get; set; }
 }
 
+/// <summary>
+/// Which countdown cards are due to be redrawn. The customer's phone cannot move the card's
+/// progress bar by itself (many phones freeze background apps), so the server nudges it about once
+/// a minute and once at the start time. Kept in memory: after a restart the countdown on the phone
+/// still runs, only the bar stops moving for the reminders already sent.
+/// </summary>
+public sealed class ReminderRedraws
+{
+    // Just under a minute, so a worker that polls every 60 seconds never misses a turn by a few
+    // milliseconds and waits for the next one.
+    public static readonly TimeSpan Interval = TimeSpan.FromSeconds(50);
+    private readonly List<(BookingReminderCandidate Reminder, DateTime DueLocal)> _waiting = new();
+
+    public void Add(BookingReminderCandidate reminder, DateTime nowLocal)
+    {
+        var start = reminder.AppointmentStartLocal;
+        if (nowLocal >= start) return;
+        var next = nowLocal + Interval;
+        _waiting.Add((reminder, next < start ? next : start));
+    }
+
+    /// <summary>The cards to redraw now. One taken at or after its start time is not scheduled again.</summary>
+    public IReadOnlyList<BookingReminderCandidate> TakeDue(DateTime nowLocal)
+    {
+        var due = _waiting.Where(item => item.DueLocal <= nowLocal).Select(item => item.Reminder).ToList();
+        _waiting.RemoveAll(item => item.DueLocal <= nowLocal);
+        foreach (var reminder in due) Add(reminder, nowLocal);
+        return due;
+    }
+}
+
 public sealed class BookingReminderWorker : BackgroundService
 {
     private readonly NotificationRepository _repository;
@@ -23,6 +54,7 @@ public sealed class BookingReminderWorker : BackgroundService
     private readonly BookingReminderOptions _options;
     private readonly ILogger<BookingReminderWorker> _logger;
     private readonly TimeZoneInfo _timeZone;
+    private readonly ReminderRedraws _redraws = new();
 
     public BookingReminderWorker(
         NotificationRepository repository,
@@ -64,6 +96,11 @@ public sealed class BookingReminderWorker : BackgroundService
                 {
                     await ProcessReminderAsync(reminder, nowUtc, stoppingToken);
                 }
+
+                foreach (var reminder in _redraws.TakeDue(nowLocal))
+                {
+                    await RedrawReminderAsync(reminder, stoppingToken);
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -103,6 +140,10 @@ public sealed class BookingReminderWorker : BackgroundService
 
             if (result.SuccessCount > 0)
             {
+                if (_options.DrawReminderInApp)
+                {
+                    _redraws.Add(reminder, TimeZoneInfo.ConvertTimeFromUtc(nowUtc, _timeZone));
+                }
                 await _repository.MarkSentAsync(reminder, nowUtc, cancellationToken);
                 _logger.LogInformation(
                     "Sent booking reminder for {BookingId} to {DeviceCount} device(s).",
@@ -120,6 +161,22 @@ public sealed class BookingReminderWorker : BackgroundService
         {
             await _repository.MarkFailedAsync(reminder, nowUtc, exception.Message, cancellationToken);
             _logger.LogError(exception, "Could not send booking reminder for {BookingId}.", reminder.SeatBookingDetailsID);
+        }
+    }
+
+    private async Task RedrawReminderAsync(BookingReminderCandidate reminder, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var tokens = await _repository.GetActiveTokensAsync(reminder.CustomerID, cancellationToken);
+            if (tokens.Count == 0) return;
+            var result = await _sender.SendReminderRedrawAsync(reminder, tokens, cancellationToken);
+            await _repository.DeactivateTokensAsync(result.InvalidTokens, cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // A missed redraw only leaves the bar where it was; the next one catches up.
+            _logger.LogWarning(exception, "Could not redraw the reminder for {BookingId}.", reminder.SeatBookingDetailsID);
         }
     }
 
