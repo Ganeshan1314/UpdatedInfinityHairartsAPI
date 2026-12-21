@@ -72,6 +72,9 @@ BEGIN
     -- goes back to an open draft. The draft is reused the next time this customer books.
     DELETE FROM dbo.CustomerTimeSelection WHERE SeatBookingDetailsID = @SeatBookingDetailsID;
     UPDATE dbo.HairCut_Item_Bill_Master SET IsDeleted = 1 WHERE SeatBookingDetailsID = @SeatBookingDetailsID;
+    -- The working copy of the bill too, so the next booking on this draft starts a fresh bill instead of
+    -- adding its service to the finished one (the cart hides finished bills and would show nothing).
+    UPDATE dbo.HairCut_Item_Bill_Master_Primary SET IsDeleted = 1 WHERE SeatBookingDetailsID = @SeatBookingDetailsID;
     UPDATE dbo.SeatBookingDetails SET BookingStatusMasterID = 1 WHERE SeatBookingDetailsID = @SeatBookingDetailsID;
 
     IF @SalonMasterID IS NOT NULL AND OBJECT_ID(N'dbo.OwnerBookingNotification', N'U') IS NOT NULL
