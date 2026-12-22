@@ -10,4 +10,7 @@ public sealed class RegisterDeviceRequest
 
     [StringLength(20)]
     public string Platform { get; set; } = "android";
+
+    /// <summary>Salon owners only: the booking alert voice chosen on this phone.</summary>
+    public string? Voice { get; set; }
 }

@@ -133,6 +133,23 @@ try
     await store.RegisterAsync(owner, token, default);
     Check(await db.QuerySingleAsync<Guid>("SELECT BindingID FROM dbo.OwnerPushDevice WHERE DeviceToken=@token", new { token }) == beforeRefresh,
         "Refreshing registration preserves the current device binding and pending deliveries");
+    Task<string> VoiceOf(string device) => db.QuerySingleAsync<string>("SELECT Voice FROM dbo.OwnerPushDevice WHERE DeviceToken=@device", new { device });
+    await store.RegisterAsync(owner, secondToken, default, "female");
+    Check(await VoiceOf(token) == "male" && await VoiceOf(secondToken) == "female", "Each phone keeps its own alert voice, male unless chosen");
+    await using (var transaction = (SqlTransaction)await db.BeginTransactionAsync()) {
+        var claim = (await db.QueryAsync<OwnerBookingPushDelivery>("dbo.ClaimOwnerBookingPush",
+            new { LeaseID = Guid.NewGuid() }, transaction, commandType: CommandType.StoredProcedure)).ToList();
+        Check(claim.Count > 0 && claim.All(delivery => delivery.Voice == (delivery.DeviceToken == secondToken ? "female" : "male")),
+            "Queued pushes carry the voice chosen on the receiving phone");
+        await transaction.RollbackAsync();
+    }
+    Check(OwnerBookingText.Alert("Booked", "male") == ("owner_bookings_bell", "new_booking_bell")
+        && OwnerBookingText.Alert("Booked", "female") == ("owner_bookings_bell_female", "new_booking_bell_female")
+        && OwnerBookingText.Alert("Cancelled", null) == ("owner_booking_cancelled_voice", "booking_cancelled_voice")
+        && OwnerBookingText.Alert("Cancelled", "female") == ("owner_booking_cancelled_voice_female", "booking_cancelled_voice_female"),
+        "Each voice and kind of alert has its own channel and sound");
+    await store.RegisterAsync(owner, secondToken, default);
+    Check(await VoiceOf(secondToken) == "male", "A registration without a voice, from an older app, uses the male voice");
     foreach (var isolation in new[] { IsolationLevel.ReadUncommitted, IsolationLevel.RepeatableRead, IsolationLevel.Serializable, IsolationLevel.Snapshot })
     {
         await using var transaction = (SqlTransaction)await db.BeginTransactionAsync(isolation);

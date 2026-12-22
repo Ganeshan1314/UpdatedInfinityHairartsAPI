@@ -122,19 +122,13 @@ public sealed class FirebasePushNotificationSender : IOwnerBookingPushSender
         ["appointmentStart"] = reminder.AppointmentStartLocal.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture)
     };
 
-    // The owner's desk-bell sound ships inside the admin app (res/raw on Android, the app bundle on iPhone).
-    // Admin apps without it fall back to their default notification sound.
-    private const string OwnerBookingChannel = "owner_bookings_bell";
-    private const string OwnerBookingSound = "new_booking_bell";
-    // A cancellation is not good news, so it uses its own channel with its own "Booking cancelled" voice.
-    private const string OwnerCancelledChannel = "owner_booking_cancelled_voice";
-    private const string OwnerCancelledSound = "booking_cancelled_voice";
-
+    // The owner's alert sounds ship inside the admin app (res/raw on Android, the app bundle on iPhone).
+    // Admin apps without them fall back to their default notification sound.
     public Task<PushSendResult> SendOwnerBookingAsync(OwnerBookingPushDelivery delivery, CancellationToken cancellationToken)
     {
         var body = OwnerBookingText.Body(delivery.CustomerName, delivery.ServiceNames, delivery.ServiceCount, delivery.TotalAmount,
             delivery.BookingDate, delivery.StartTime, delivery.SeatCount, DateTime.Today, delivery.Kind);
-        var cancelled = OwnerBookingText.IsCancelled(delivery.Kind);
+        var (channel, sound) = OwnerBookingText.Alert(delivery.Kind, delivery.Voice);
         return SendAsync([delivery.DeviceToken], OwnerBookingText.TitleFor(delivery.Kind), body,
             new Dictionary<string, string> {
                 ["type"] = OwnerBookingText.IsCancelled(delivery.Kind) ? "owner-booking-cancelled" : "owner-new-booking", ["route"] = "dashboard",
@@ -143,7 +137,7 @@ public sealed class FirebasePushNotificationSender : IOwnerBookingPushSender
                 ["bookingDate"] = delivery.BookingDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 ["notificationId"] = delivery.NotificationID.ToString(CultureInfo.InvariantCulture)
             }, $"owner-booking-{delivery.NotificationID}", cancellationToken,
-            cancelled ? OwnerCancelledChannel : OwnerBookingChannel, sound: cancelled ? OwnerCancelledSound : OwnerBookingSound);
+            channel, sound: sound);
     }
 
     private async Task<PushSendResult> SendAsync(

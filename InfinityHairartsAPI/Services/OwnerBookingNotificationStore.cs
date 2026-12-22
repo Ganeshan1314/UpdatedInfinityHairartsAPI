@@ -42,6 +42,8 @@ public sealed class OwnerBookingPushDelivery
     public int? ServiceCount { get; set; }
     public decimal? TotalAmount { get; set; }
     public string DeviceToken { get; set; } = "";
+    /// <summary>"male" or "female", as chosen on the phone that receives the alert.</summary>
+    public string Voice { get; set; } = "male";
 }
 
 /// <summary>The owner's "new booking" alert text: who booked, what, when and for how much.</summary>
@@ -53,6 +55,18 @@ public static class OwnerBookingText
     public static string TitleFor(string? kind) => IsCancelled(kind) ? CancelledTitle : Title;
 
     public static bool IsCancelled(string? kind) => string.Equals(kind, "Cancelled", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The Android channel and sound file (shipped inside the admin app) for an alert. A cancellation is not good news,
+    /// so it has its own channel and words; each voice has its own channels because Android fixes a channel's sound.
+    /// </summary>
+    public static (string Channel, string Sound) Alert(string? kind, string? voice)
+    {
+        var suffix = string.Equals(voice, "female", StringComparison.OrdinalIgnoreCase) ? "_female" : "";
+        return IsCancelled(kind)
+            ? ("owner_booking_cancelled_voice" + suffix, "booking_cancelled_voice" + suffix)
+            : ("owner_bookings_bell" + suffix, "new_booking_bell" + suffix);
+    }
 
     public static string Body(string customerName, string? serviceNames, int? serviceCount, decimal? totalAmount,
         DateTime bookingDate, TimeSpan? startTime, int seatCount, DateTime today, string? kind = null)
@@ -99,8 +113,14 @@ public sealed class OwnerBookingNotificationStore(IConfiguration configuration)
         var items = (await results.ReadAsync<OwnerBookingNotification>()).ToList();
         return new(items, await results.ReadSingleAsync<int>());
     }
-    public Task RegisterAsync(Guid ownerId, string token, CancellationToken cancellationToken) =>
-        ExecuteAsync("dbo.RegisterOwnerPushDevice", new { OwnerID = ownerId, Token = token }, cancellationToken);
+    public async Task RegisterAsync(Guid ownerId, string token, CancellationToken cancellationToken, string? voice = null)
+    {
+        Task Register(object values) => ExecuteAsync("dbo.RegisterOwnerPushDevice", values, cancellationToken);
+        if (voice is null) { await Register(new { OwnerID = ownerId, Token = token }); return; }
+        // Error 8144 or 8145: the database has not had the voice update yet. Alerts must still be registered.
+        try { await Register(new { OwnerID = ownerId, Token = token, Voice = voice }); }
+        catch (SqlException error) when (error.Number is 8144 or 8145) { await Register(new { OwnerID = ownerId, Token = token }); }
+    }
     public Task UnregisterAsync(Guid ownerId, string token, CancellationToken cancellationToken) =>
         ExecuteAsync("dbo.UnregisterOwnerPushDevice", new { OwnerID = ownerId, Token = token }, cancellationToken);
     public Task ReadAsync(Guid ownerId, Guid salonId, long throughId, CancellationToken cancellationToken) =>
