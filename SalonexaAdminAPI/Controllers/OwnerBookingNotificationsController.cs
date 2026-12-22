@@ -21,7 +21,8 @@ public sealed class OwnerBookingNotificationsController(OwnerBookingNotification
     public async Task<IActionResult> Register(RegisterDeviceRequest request, CancellationToken cancellationToken)
     {
         if (request.Token.Any(char.IsWhiteSpace) || request.Platform != "android") return BadRequest(new { message = "An Android push token is required." });
-        try { await store.RegisterAsync(Owner.SalonOwnerID, request.Token, cancellationToken); }
+        if (request.Voice is not (null or "male" or "female")) return BadRequest(new { message = "Choose the male or female voice." });
+        try { await store.RegisterAsync(Owner.SalonOwnerID, request.Token, cancellationToken, request.Voice); }
         catch (SqlException error) when (error.Number == 50061) { return Unauthorized(); }
         return Ok(new { saved = true });
     }

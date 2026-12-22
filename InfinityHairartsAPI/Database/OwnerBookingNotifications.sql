@@ -64,6 +64,9 @@ BEGIN
     );
     CREATE INDEX IX_OwnerPushDevice_Owner ON dbo.OwnerPushDevice(SalonOwnerID, IsActive);
 END;
+-- The alert voice the owner chose on this phone: 'male' or 'female'.
+IF COL_LENGTH(N'dbo.OwnerPushDevice', N'Voice') IS NULL
+    ALTER TABLE dbo.OwnerPushDevice ADD Voice nvarchar(6) NOT NULL CONSTRAINT DF_OwnerPushDevice_Voice DEFAULT N'male';
 IF OBJECT_ID(N'dbo.OwnerBookingPushDelivery', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.OwnerBookingPushDelivery (
@@ -148,7 +151,8 @@ GO
 IF OBJECT_ID(N'dbo.RegisterOwnerPushDevice', N'P') IS NULL
     EXEC(N'CREATE PROCEDURE dbo.RegisterOwnerPushDevice AS BEGIN SET NOCOUNT ON; END');
 GO
-ALTER PROCEDURE dbo.RegisterOwnerPushDevice @OwnerID uniqueidentifier, @Token nvarchar(512)
+-- Admin apps without the voice choice send no @Voice and keep the male voice.
+ALTER PROCEDURE dbo.RegisterOwnerPushDevice @OwnerID uniqueidentifier, @Token nvarchar(512), @Voice nvarchar(6) = NULL
 AS
 BEGIN
     SET NOCOUNT ON; SET XACT_ABORT ON;
@@ -160,10 +164,11 @@ BEGIN
     SELECT @DeviceID = OwnerPushDeviceID, @PreviousOwner = SalonOwnerID, @Active = IsActive
         FROM dbo.OwnerPushDevice WITH(UPDLOCK, HOLDLOCK) WHERE DeviceToken = @Token;
     IF @DeviceID IS NULL
-        INSERT dbo.OwnerPushDevice(SalonOwnerID, DeviceToken) VALUES(@OwnerID, @Token);
+        INSERT dbo.OwnerPushDevice(SalonOwnerID, DeviceToken, Voice) VALUES(@OwnerID, @Token, ISNULL(@Voice, N'male'));
     ELSE
     BEGIN
         UPDATE dbo.OwnerPushDevice SET SalonOwnerID = @OwnerID, IsActive = 1, LastSeenUtc = SYSUTCDATETIME(),
+            Voice = ISNULL(@Voice, N'male'),
             BindingID = CASE WHEN @PreviousOwner <> @OwnerID OR @Active = 0 THEN NEWID() ELSE BindingID END
         WHERE OwnerPushDeviceID = @DeviceID;
         UPDATE q SET Status = 'Cancelled', LeaseUntilUtc = NULL FROM dbo.OwnerBookingPushDelivery q
@@ -258,7 +263,7 @@ BEGIN
         OUTPUT inserted.DeliveryID INTO @Claimed;
     SELECT q.DeliveryID, q.LeaseID, q.BindingID, q.OwnerPushDeviceID, n.NotificationID, n.SeatBookingDetailsID,
         n.SalonMasterID, n.Kind, n.CustomerName, n.BookingDate, n.StartTime, n.SeatCount,
-        n.ServiceNames, n.ServiceCount, n.TotalAmount, p.DeviceToken
+        n.ServiceNames, n.ServiceCount, n.TotalAmount, p.DeviceToken, p.Voice
     FROM @Claimed c JOIN dbo.OwnerBookingPushDelivery q ON q.DeliveryID = c.DeliveryID
     JOIN dbo.OwnerBookingNotification n ON n.NotificationID = q.NotificationID
     JOIN dbo.OwnerPushDevice p ON p.OwnerPushDeviceID = q.OwnerPushDeviceID AND p.BindingID = q.BindingID AND p.IsActive = 1
