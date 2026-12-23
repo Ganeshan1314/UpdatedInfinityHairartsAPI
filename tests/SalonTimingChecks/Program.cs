@@ -123,6 +123,26 @@ try
     var completingRequest = Review(completing.Draft!); var bill = Guid.NewGuid();
     await db.ExecuteAsync("INSERT dbo.HairCut_Item_Bill_Master_Primary(UniqueBillID,SeatBookingDetailsID,CreatedBy) VALUES(@bill,@completingBooking,@completingCustomer); INSERT dbo.HairCut_Item_Customer_Bill_Primary VALUES(@bill,@completingCustomer);", new { bill, completingBooking, completingCustomer });
     Check(reservations.Checkout(completingCustomer, bill, completingRequest).Item1 == "Success", "An available timing completes the unchanged checkout flow");
+    // Two seats: one shared time, a service line for each person.
+    async Task<Guid> SeatDraft(Guid customerId, Guid salonId, int seats) {
+        var id = Guid.NewGuid();
+        await db.ExecuteAsync("INSERT dbo.SeatBookingDetails(SeatBookingDetailsID,CustomerID,SalonMasterID,BookingDate,SeatCount,BookingStatusMasterID) VALUES(@id,@customerId,@salonId,@date,@seats,1)", new { id, customerId, salonId, date, seats });
+        return id;
+    }
+    var pairCustomer = Guid.NewGuid(); var pairBooking = await SeatDraft(pairCustomer, otherSalon, 2);
+    var pairHeld = reservations.Change(pairCustomer, Selection(pairBooking, otherSalon, unselected), false);
+    Check(pairHeld.Item1 == "Success" && pairHeld.Draft!.Selections.Count == 1, "A booking for two people reserves one shared time");
+    var pairRequest = Review(pairHeld.Draft!); var pairBill = Guid.NewGuid();
+    await db.ExecuteAsync("INSERT dbo.HairCut_Item_Bill_Master_Primary(UniqueBillID,SeatBookingDetailsID,CreatedBy) VALUES(@pairBill,@pairBooking,@pairCustomer); INSERT dbo.HairCut_Item_Customer_Bill_Primary VALUES(@pairBill,@pairCustomer);", new { pairBill, pairBooking, pairCustomer });
+    Check(reservations.Checkout(pairCustomer, pairBill, pairRequest).Item1 == "Cart Incomplete"
+        && !reservations.GetDraft(pairCustomer)!.Confirmed,
+        "A booking for two people is not confirmed with a service for only one person");
+    await db.ExecuteAsync("INSERT dbo.HairCut_Item_Customer_Bill_Primary VALUES(@pairBill,@pairCustomer);", new { pairBill, pairCustomer });
+    Check(reservations.Checkout(pairCustomer, pairBill, pairRequest).Item1 == "Success" && reservations.GetDraft(pairCustomer)!.Confirmed,
+        "A booking for two people is confirmed once each person has a service");
+    var threeCustomer = Guid.NewGuid(); var threeBooking = await SeatDraft(threeCustomer, salon, 3);
+    Check(reservations.Change(threeCustomer, Selection(threeBooking, salon, afternoon), false).Item1 == "Invalid Seat Count",
+        "A booking for three people is refused");
     schedule = await timings.SaveAsync(owner, salon, schedule.Version, [], default);
     Check(schedule.Slots.All(t => !t.IsAvailable) && schedule.Version == 3, "Saving an empty daily selection closes new bookings");
     Check(reservations.GetDraft(completingCustomer)!.Confirmed

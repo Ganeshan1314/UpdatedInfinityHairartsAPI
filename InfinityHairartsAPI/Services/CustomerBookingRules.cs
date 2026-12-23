@@ -18,6 +18,9 @@ public static class CustomerBookingRules
 	public static bool HasPassed(TimeSpan startsAt, TimeSpan now) =>
 		new TimeSpan(now.Hours, now.Minutes, 0) > startsAt + StartGrace;
 
+	// One customer can book one or two seats (people) at the same time.
+	public const int MaxSeats = 2;
+
 	// Customers choose from this many bookable dates, starting at the first one (Fridays are closed).
 	public const int ListedDates = 7;
 

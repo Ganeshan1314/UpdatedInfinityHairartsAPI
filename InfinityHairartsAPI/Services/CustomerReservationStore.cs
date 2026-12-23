@@ -157,7 +157,7 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 					return Finish("Invalid Date");
 				}
 				Booking booking = ReadBooking(db, tx, customer);
-				if (booking.SeatCount != 1)
+				if (booking.SeatCount < 1 || booking.SeatCount > CustomerBookingRules.MaxSeats)
 				{
 					return Finish("Invalid Seat Count");
 				}
@@ -351,6 +351,13 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 				}, tx) != 1)
 				{
 					return Finish("Cart Empty");
+				}
+				// A booking for two people needs a service for each of them.
+				int seats = ReadBooking(db, tx, customer).SeatCount;
+				if (seats > 1
+					&& db.ExecuteScalar<int>("SELECT COUNT(*) FROM dbo.HairCut_Item_Customer_Bill_Primary WHERE UniqueBillID=@bill AND Created_By=@customer;", new { bill, customer }, tx) != seats)
+				{
+					return Finish("Cart Incomplete");
 				}
 				// A salon whose owner has asked to delete the account takes no new bookings.
 				if (SalonServiceRules.IsClosing(db, tx, reservationDraft.SalonMasterID))

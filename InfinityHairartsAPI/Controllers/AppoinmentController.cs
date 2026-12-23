@@ -115,11 +115,11 @@ public class AppoinmentController : ControllerBase
 	[HttpPost("insertupdateSeatBookingDetails")]
 	public ActionResult insertupdateSeatBookingDetails([FromBody] AppoinmentModal.insertupdateSeatBookingDetails seatBookingModal)
 	{
-		if (seatBookingModal.SeatCount != 1)
+		if (seatBookingModal.SeatCount < 1 || seatBookingModal.SeatCount > CustomerBookingRules.MaxSeats)
 		{
 			return BadRequest(new
 			{
-				message = "Book one person at a time."
+				message = "Book one or two people at a time."
 			});
 		}
 		if (seatBookingModal.SalonMasterID == Guid.Empty)
@@ -136,7 +136,7 @@ public class AppoinmentController : ControllerBase
 				message = "Please choose an available booking date."
 			});
 		}
-		var result = _appoinmentService.insertupdateSeatBookingDetails(1, date, seatBookingModal.SalonMasterID!.Value);
+		var result = _appoinmentService.insertupdateSeatBookingDetails(seatBookingModal.SeatCount, date, seatBookingModal.SalonMasterID!.Value);
 		if (result.Item1 != "Success") return new JsonResult(result);
 		try
 		{
@@ -184,7 +184,7 @@ public class AppoinmentController : ControllerBase
 					message = "Please choose an available booking date."
 				});
 			}
-			var prepared = _appoinmentService.insertupdateSeatBookingDetails(1, bookingDate, TimeAllocationModal.SalonMasterID.Value);
+			var prepared = _appoinmentService.insertupdateSeatBookingDetails(TimeAllocationModal.SeatCount ?? 1, bookingDate, TimeAllocationModal.SalonMasterID.Value);
 			if (prepared.Item1 != "Success")
 			{
 				return new JsonResult(new ReservationReply(prepared.Item1, timeAllocationID, "", null));
