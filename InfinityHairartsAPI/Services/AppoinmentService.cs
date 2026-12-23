@@ -1065,7 +1065,7 @@ namespace InfinityHairartsAPI.Services
                             DT.Rows[i]["EnableDisable"] = "Disable";
                             continue;
                         }
-                        if (currentTime > FullTiming && TodayBooking == "Not Completed")
+                        if (CustomerBookingRules.HasPassed(FullTiming, currentTime) && TodayBooking == "Not Completed")
                         {
                             DT.Rows[i]["EnableDisable"] = "Disable";
                         }

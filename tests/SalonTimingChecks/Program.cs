@@ -270,7 +270,15 @@ try
         && await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.SalonBookableTimeDate WHERE SalonMasterID=@dateSalon AND BookingDate=@ownDay", new { dateSalon, ownDay }) == 0,
         "Resetting a date returns it to the daily schedule and removes its own times");
 
-    // ----- Today stays bookable until each time starts; there is no fixed evening cutoff. -----
+    // ----- A time stays open 15 minutes after it starts: 10:30 is shown at 10:45 and gone at 10:46. -----
+    Check(!CustomerBookingRules.HasPassed(new TimeSpan(10, 30, 0), new TimeSpan(10, 30, 0))
+        && !CustomerBookingRules.HasPassed(new TimeSpan(10, 30, 0), new TimeSpan(10, 45, 0))
+        && !CustomerBookingRules.HasPassed(new TimeSpan(10, 30, 0), new TimeSpan(10, 45, 59))
+        && CustomerBookingRules.HasPassed(new TimeSpan(10, 30, 0), new TimeSpan(10, 46, 0))
+        && CustomerBookingRules.HasPassed(new TimeSpan(10, 30, 0), new TimeSpan(11, 15, 0)),
+        "A time is open until 15 minutes after it starts (10:30 until 10:45) and passed from 10:46");
+
+    // ----- Today stays bookable until each time starts (and 15 minutes more); there is no fixed evening cutoff. -----
     // These use the real India time, so they need room on both sides of now and a day the salons are open.
     var rightNow = CustomerBookingRules.Now;
     var today = rightNow.Date;
@@ -279,17 +287,18 @@ try
     else
     {
         var minute = TimeSpan.FromMinutes((int)rightNow.TimeOfDay.TotalMinutes);
-        var passed = Guid.NewGuid(); var soon = Guid.NewGuid(); var later = Guid.NewGuid();
+        var passed = Guid.NewGuid(); var soon = Guid.NewGuid(); var later = Guid.NewGuid(); var grace = Guid.NewGuid(); var gone = Guid.NewGuid();
         await db.ExecuteAsync("""
-            INSERT dbo.TimeAllocation VALUES(@passed,@passedAt,0,1),(@soon,@soonAt,0,1),(@later,@laterAt,0,1);
-            """, new { passed, soon, later, passedAt = minute - TimeSpan.FromMinutes(30),
+            INSERT dbo.TimeAllocation VALUES(@passed,@passedAt,0,1),(@soon,@soonAt,0,1),(@later,@laterAt,0,1),(@grace,@graceAt,0,1),(@gone,@goneAt,0,1);
+            """, new { passed, soon, later, grace, gone, graceAt = minute - TimeSpan.FromMinutes(10), goneAt = minute - TimeSpan.FromMinutes(16),
+                passedAt = minute - TimeSpan.FromMinutes(30),
                 soonAt = minute + TimeSpan.FromMinutes(20), laterAt = minute + TimeSpan.FromMinutes(40) });
         var daySalon = Guid.NewGuid(); var dayOwner = Guid.NewGuid(); var overSalon = Guid.NewGuid(); var overOwner = Guid.NewGuid();
         await db.ExecuteAsync("""
             INSERT dbo.SalonMaster VALUES(@daySalon,1),(@overSalon,1);
             INSERT dbo.SalonOwner VALUES(@dayOwner,@daySalon,1),(@overOwner,@overSalon,1);
             """, new { daySalon, dayOwner, overSalon, overOwner });
-        await timings.SaveAsync(dayOwner, daySalon, 0, [passed, soon, later], default);
+        await timings.SaveAsync(dayOwner, daySalon, 0, [passed, soon, later, grace, gone], default);
         await timings.SaveAsync(overOwner, overSalon, 0, [passed], default);
         await Task.Delay(TimeSpan.FromSeconds(21)); // the API keeps the list of time slots for 20 seconds
         string State(IEnumerable<Dictionary<string, object>> rows, Guid id) =>
@@ -298,7 +307,8 @@ try
         {
             var shown = legacy.getSeatTimeAllocation(requested, daySalon);
             Check(shown.Item1 == "Success" && (string)shown.Item5[0]["FullDate"] == today.ToString("yyyy-MM-dd")
-                && State(shown.Item2, soon) == "Enable" && State(shown.Item2, later) == "Enable" && State(shown.Item2, passed) == "Disable",
+                && State(shown.Item2, soon) == "Enable" && State(shown.Item2, later) == "Enable" && State(shown.Item2, passed) == "Disable"
+                && State(shown.Item2, grace) == "Enable" && State(shown.Item2, gone) == "Disable",
                 $"At India time {rightNow:HH:mm}, {label} shows today with later times open and passed times closed (first date {shown.Item5[0]["FullDate"]})");
         }
         var over = legacy.getSeatTimeAllocation(null, overSalon);
@@ -319,14 +329,18 @@ try
             await db.ExecuteAsync("INSERT dbo.HairCut_Item_Bill_Master_Primary(UniqueBillID,SeatBookingDetailsID,CreatedBy) VALUES(@billId,@id,@who); INSERT dbo.HairCut_Item_Customer_Bill_Primary VALUES(@billId,@who);", new { billId, id, who });
             return reservations.Checkout(who, billId, Review(held)).Item1;
         }
-        Check((await HoldToday(passed)).Held.Item1 == "Invalid Time", "A time that has already started today cannot be chosen");
+        Check((await HoldToday(passed)).Held.Item1 == "Invalid Time", "A time that started more than 15 minutes ago cannot be chosen today");
+        var inGrace = await HoldToday(grace);
+        Check(inGrace.Held.Item1 == "Success" && await Confirm(inGrace.Customer, inGrace.Booking, inGrace.Held.Draft!) == "Success",
+            "A time that started 10 minutes ago can still be chosen and confirmed");
+        Check((await HoldToday(gone)).Held.Item1 == "Invalid Time", "A time that started 16 minutes ago cannot be chosen");
         var first = await HoldToday(soon);
         Check(first.Held.Item1 == "Success" && await Confirm(first.Customer, first.Booking, first.Held.Draft!) == "Success",
             "A later time today can be chosen and confirmed");
         var slow = await HoldToday(later);
         // Stands in for the clock passing the start time while the customer is still on the review screen.
         await db.ExecuteAsync("UPDATE dbo.TimeAllocation SET FullTiming=@passedAt WHERE TimeAllocationID=@later",
-            new { later, passedAt = minute - TimeSpan.FromMinutes(5) });
+            new { later, passedAt = minute - TimeSpan.FromMinutes(20) });
         var late = await Confirm(slow.Customer, slow.Booking, slow.Held.Draft!);
         Check(late == "Time Slot Unavailable" && await db.QuerySingleAsync<int>("SELECT BookingStatusMasterID FROM dbo.SeatBookingDetails WHERE SeatBookingDetailsID=@Booking", new { slow.Booking }) == 1,
             $"A held time that has started cannot be confirmed (was {late})");

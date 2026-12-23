@@ -11,6 +11,13 @@ public static class CustomerBookingRules
 
 	public static DateTime Today => Now.Date;
 
+	// A time stays open for this long after it starts: a 10:30 time is still offered at 10:45 and gone at 10:46.
+	public static readonly TimeSpan StartGrace = TimeSpan.FromMinutes(15);
+
+	// Whole minutes are compared, so the time stays open for all of the last minute.
+	public static bool HasPassed(TimeSpan startsAt, TimeSpan now) =>
+		new TimeSpan(now.Hours, now.Minutes, 0) > startsAt + StartGrace;
+
 	// Customers choose from this many bookable dates, starting at the first one (Fridays are closed).
 	public const int ListedDates = 7;
 

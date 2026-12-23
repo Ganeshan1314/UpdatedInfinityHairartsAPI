@@ -90,7 +90,7 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 		if (!CustomerBookingRules.TryReadDate(draft.BookingDate, out var day) || day > now.Date) return false;
 		if (day < now.Date) return true;
 		var value = db.ExecuteScalar<object>("SELECT FullTiming FROM dbo.TimeAllocation WHERE TimeAllocationID=@slot", new { slot }, tx);
-		return CustomerBookingRules.TryReadSlotTime(value, out var startsAt) && startsAt < now.TimeOfDay;
+		return CustomerBookingRules.TryReadSlotTime(value, out var startsAt) && CustomerBookingRules.HasPassed(startsAt, now.TimeOfDay);
 	}
 
 	// A booked or held time belongs to its salon. A booking with no salon recorded could be at any of
@@ -173,7 +173,7 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 					}, tx);
 					var now = CustomerBookingRules.Now;
 					if (!CustomerBookingRules.TryReadSlotTime(slotTime, out var startsAt)
-						|| (date.Date == now.Date && startsAt < now.TimeOfDay))
+						|| (date.Date == now.Date && CustomerBookingRules.HasPassed(startsAt, now.TimeOfDay)))
 					{
 						return Finish("Invalid Time");
 					}
