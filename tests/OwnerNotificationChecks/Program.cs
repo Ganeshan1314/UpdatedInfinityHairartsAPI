@@ -144,10 +144,10 @@ try
             "Queued pushes carry the voice chosen on the receiving phone");
         await transaction.RollbackAsync();
     }
-    Check(OwnerBookingText.Alert("Booked", "male") == ("owner_bookings_bell", "new_booking_bell")
-        && OwnerBookingText.Alert("Booked", "female") == ("owner_bookings_bell_female", "new_booking_bell_female")
-        && OwnerBookingText.Alert("Cancelled", null) == ("owner_booking_cancelled_voice", "booking_cancelled_voice")
-        && OwnerBookingText.Alert("Cancelled", "female") == ("owner_booking_cancelled_voice_female", "booking_cancelled_voice_female"),
+    Check(OwnerBookingText.Alert("Booked", "male") == ("owner_bookings_bell_v2", "new_booking_bell")
+        && OwnerBookingText.Alert("Booked", "female") == ("owner_bookings_bell_female_v2", "new_booking_bell_female")
+        && OwnerBookingText.Alert("Cancelled", null) == ("owner_booking_cancelled_voice_v2", "booking_cancelled_voice")
+        && OwnerBookingText.Alert("Cancelled", "female") == ("owner_booking_cancelled_voice_female_v2", "booking_cancelled_voice_female"),
         "Each voice and kind of alert has its own channel and sound");
     await store.RegisterAsync(owner, secondToken, default);
     Check(await VoiceOf(secondToken) == "male", "A registration without a voice, from an older app, uses the male voice");

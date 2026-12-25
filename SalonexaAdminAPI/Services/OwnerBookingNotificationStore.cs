@@ -57,6 +57,14 @@ public static class OwnerBookingText
     public static bool IsCancelled(string? kind) => string.Equals(kind, "Cancelled", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Added to every channel id. Android fixes a channel's sound when the phone first creates it and restores the old
+    /// settings if the same id is recreated, so a phone left with a wrong or muted channel is only repaired by a new id.
+    /// It must match the ids the admin app creates (owner-notifications.service.ts). Admin apps before this change do not
+    /// have these channels and fall back to the default channel declared in their manifest.
+    /// </summary>
+    public const string ChannelVersion = "_v2";
+
+    /// <summary>
     /// The Android channel and sound file (shipped inside the admin app) for an alert. A cancellation is not good news,
     /// so it has its own channel and words; each voice has its own channels because Android fixes a channel's sound.
     /// </summary>
@@ -64,8 +72,8 @@ public static class OwnerBookingText
     {
         var suffix = string.Equals(voice, "female", StringComparison.OrdinalIgnoreCase) ? "_female" : "";
         return IsCancelled(kind)
-            ? ("owner_booking_cancelled_voice" + suffix, "booking_cancelled_voice" + suffix)
-            : ("owner_bookings_bell" + suffix, "new_booking_bell" + suffix);
+            ? ("owner_booking_cancelled_voice" + suffix + ChannelVersion, "booking_cancelled_voice" + suffix)
+            : ("owner_bookings_bell" + suffix + ChannelVersion, "new_booking_bell" + suffix);
     }
 
     public static string Body(string customerName, string? serviceNames, int? serviceCount, decimal? totalAmount,
