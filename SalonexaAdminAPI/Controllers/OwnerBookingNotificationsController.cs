@@ -20,7 +20,7 @@ public sealed class OwnerBookingNotificationsController(OwnerBookingNotification
     [HttpPost("register-device")]
     public async Task<IActionResult> Register(RegisterDeviceRequest request, CancellationToken cancellationToken)
     {
-        if (request.Token.Any(char.IsWhiteSpace) || request.Platform != "android") return BadRequest(new { message = "An Android push token is required." });
+        if (request.Token.Any(char.IsWhiteSpace) || request.Platform is not ("android" or "ios")) return BadRequest(new { message = "A phone push token is required." });
         if (request.Voice is not (null or "male" or "female")) return BadRequest(new { message = "Choose the male or female voice." });
         try { await store.RegisterAsync(Owner.SalonOwnerID, request.Token, cancellationToken, request.Voice); }
         catch (SqlException error) when (error.Number == 50061) { return Unauthorized(); }

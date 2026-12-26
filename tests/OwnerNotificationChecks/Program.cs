@@ -240,6 +240,9 @@ try
     using (var response = await Send(HttpMethod.Post, api + "/register-device", new { token = "fixture-api-phone-token" }, header: false))
         Check(response.StatusCode == HttpStatusCode.Forbidden, "Notification writes require the application's CSRF header");
     using (var response = await Send(HttpMethod.Post, api + "/register-device", new { token = "bad" })) Check(response.StatusCode == HttpStatusCode.BadRequest, "Invalid phone tokens are rejected");
+    using (var response = await Send(HttpMethod.Post, api + "/register-device", new { token = "fixture-web-push-token", platform = "web" })) Check(response.StatusCode == HttpStatusCode.BadRequest, "Only Android and iPhone tokens are accepted");
+    using (var response = await Send(HttpMethod.Post, api + "/register-device", new { token = "fixture-iphone-push-token", platform = "ios", voice = "female" }))
+        Check(response.IsSuccessStatusCode && await db.QuerySingleAsync<Guid>("SELECT SalonOwnerID FROM dbo.OwnerPushDevice WHERE DeviceToken='fixture-iphone-push-token'") == owner, "An iPhone registers for the owner's booking alerts");
     using (var response = await Send(HttpMethod.Post, api + "/register-device", new { token = "fixture-api-phone-token", ownerID = otherOwner }))
         Check(response.IsSuccessStatusCode && await db.QuerySingleAsync<Guid>("SELECT SalonOwnerID FROM dbo.OwnerPushDevice WHERE DeviceToken='fixture-api-phone-token'") == owner,
             "Browser-supplied owner IDs cannot redirect phone registration");
