@@ -7,7 +7,7 @@ public class AppoinmentModal
 {
 	public class insertupdateSeatBookingDetails
 	{
-		[Range(1, 1, ErrorMessage = "Book one person at a time.")]
+		[Range(1, 2, ErrorMessage = "Book one or two people at a time.")]
 		public int SeatCount { get; set; }
 
 		[Required]
@@ -35,6 +35,10 @@ public class AppoinmentModal
 
 		[NonEmptyGuid]
 		public Guid? SalonMasterID { get; set; }
+
+		// Only read on a first choice (no booking yet): how many people the booking is for. Older apps omit it (one).
+		[Range(1, 2)]
+		public int? SeatCount { get; set; }
 	}
 
 	public class ReviewTimeSelectionRequest
@@ -73,7 +77,7 @@ public class AppoinmentModal
 		[NonEmptyGuid]
 		public Guid HairCut_Item_ID { get; set; }
 
-		[Range(0, 1)]
+		[Range(0, 2)]
 		public int seatCount { get; set; }
 	}
 }

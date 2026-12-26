@@ -49,6 +49,7 @@ try
         CREATE TABLE dbo.HairCut_Item_Bill_Master(UniqueBillID uniqueidentifier, SeatBookingDetailsID uniqueidentifier,
             BillIDTotalAmount decimal(18,2) NULL, IsDeleted bit);
         CREATE TABLE dbo.HairCut_Item_Customer_Bill(UniqueBillID uniqueidentifier, HairCut_Item_ID uniqueidentifier, HairCut_Item_Total decimal(18,2), IsDeleted bit);
+        CREATE TABLE dbo.HairCut_Item_Bill_Master_Primary(UniqueBillID uniqueidentifier, SeatBookingDetailsID uniqueidentifier, IsDeleted bit);
         """);
     var salon = Guid.NewGuid(); var otherSalon = Guid.NewGuid(); var owner = Guid.NewGuid(); var otherOwner = Guid.NewGuid();
     var colleague = Guid.NewGuid(); var customer = Guid.NewGuid(); var slot = Guid.NewGuid();
@@ -143,10 +144,10 @@ try
             "Queued pushes carry the voice chosen on the receiving phone");
         await transaction.RollbackAsync();
     }
-    Check(OwnerBookingText.Alert("Booked", "male") == ("owner_bookings_bell", "new_booking_bell")
-        && OwnerBookingText.Alert("Booked", "female") == ("owner_bookings_bell_female", "new_booking_bell_female")
-        && OwnerBookingText.Alert("Cancelled", null) == ("owner_booking_cancelled_voice", "booking_cancelled_voice")
-        && OwnerBookingText.Alert("Cancelled", "female") == ("owner_booking_cancelled_voice_female", "booking_cancelled_voice_female"),
+    Check(OwnerBookingText.Alert("Booked", "male") == ("owner_bookings_bell_v2", "new_booking_bell")
+        && OwnerBookingText.Alert("Booked", "female") == ("owner_bookings_bell_female_v2", "new_booking_bell_female")
+        && OwnerBookingText.Alert("Cancelled", null) == ("owner_booking_cancelled_voice_v2", "booking_cancelled_voice")
+        && OwnerBookingText.Alert("Cancelled", "female") == ("owner_booking_cancelled_voice_female_v2", "booking_cancelled_voice_female"),
         "Each voice and kind of alert has its own channel and sound");
     await store.RegisterAsync(owner, secondToken, default);
     Check(await VoiceOf(secondToken) == "male", "A registration without a voice, from an older app, uses the male voice");
@@ -250,7 +251,7 @@ try
     var morning = new DateTime(2026, 11, 6, 10, 0, 0);
     async Task<string> Cancel(Guid id, Guid who, DateTime now) =>
         await db.QuerySingleAsync<string>("dbo.CancelCustomerBooking",
-            new { CustomerID = who, SeatBookingDetailsID = id, NowLocal = now, MinimumMinutes = 60 }, commandType: CommandType.StoredProcedure);
+            new { CustomerID = who, SeatBookingDetailsID = id, NowLocal = now, MinimumMinutes = 0 }, commandType: CommandType.StoredProcedure);
     async Task Bill(Guid id) {
         var line = Guid.NewGuid(); var bill = Guid.NewGuid(); var item = Guid.NewGuid();
         await db.ExecuteAsync("""
@@ -261,12 +262,13 @@ try
     }
     var cancelled = await Draft(); await Bill(cancelled); await Confirm(cancelled);
     Check(await Cancel(cancelled, Guid.NewGuid(), morning) == "NotFound", "Another customer cannot cancel the booking");
-    Check(await Cancel(cancelled, customer, new DateTime(2026, 11, 6, 14, 45, 0)) == "TooLate", "A booking starting within the hour cannot be cancelled");
+    Check(await Cancel(cancelled, customer, new DateTime(2026, 11, 6, 15, 30, 0)) == "TooLate", "A booking whose time has started cannot be cancelled");
+    Check(await Cancel(cancelled, customer, new DateTime(2026, 11, 6, 16, 0, 0)) == "TooLate", "A booking that is already over cannot be cancelled");
     Check(await db.QuerySingleAsync<int>("SELECT BookingStatusMasterID FROM dbo.SeatBookingDetails WHERE SeatBookingDetailsID=@cancelled", new { cancelled }) == 2,
         "A refused cancellation leaves the booking confirmed");
     await store.RegisterAsync(owner, "fixture-cancel-phone-token", default);
     var alertsBefore = (await store.GetInboxAsync(owner, salon, default)).Items.Count;
-    Check(await Cancel(cancelled, customer, morning) == "Cancelled", "The customer can cancel an upcoming booking");
+    Check(await Cancel(cancelled, customer, new DateTime(2026, 11, 6, 15, 29, 0)) == "Cancelled", "The customer can cancel an upcoming booking right up to its start time");
     Check(await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.CustomerTimeSelection WHERE SeatBookingDetailsID=@cancelled", new { cancelled }) == 0
         && await db.QuerySingleAsync<int>("SELECT BookingStatusMasterID FROM dbo.SeatBookingDetails WHERE SeatBookingDetailsID=@cancelled", new { cancelled }) == 1
         && await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM dbo.HairCut_Item_Bill_Master WHERE SeatBookingDetailsID=@cancelled AND IsDeleted=0", new { cancelled }) == 0,

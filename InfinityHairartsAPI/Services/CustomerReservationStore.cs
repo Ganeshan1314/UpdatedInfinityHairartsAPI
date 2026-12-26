@@ -90,7 +90,7 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 		if (!CustomerBookingRules.TryReadDate(draft.BookingDate, out var day) || day > now.Date) return false;
 		if (day < now.Date) return true;
 		var value = db.ExecuteScalar<object>("SELECT FullTiming FROM dbo.TimeAllocation WHERE TimeAllocationID=@slot", new { slot }, tx);
-		return CustomerBookingRules.TryReadSlotTime(value, out var startsAt) && startsAt < now.TimeOfDay;
+		return CustomerBookingRules.TryReadSlotTime(value, out var startsAt) && CustomerBookingRules.HasPassed(startsAt, now.TimeOfDay);
 	}
 
 	// A booked or held time belongs to its salon. A booking with no salon recorded could be at any of
@@ -157,7 +157,7 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 					return Finish("Invalid Date");
 				}
 				Booking booking = ReadBooking(db, tx, customer);
-				if (booking.SeatCount != 1)
+				if (booking.SeatCount < 1 || booking.SeatCount > CustomerBookingRules.MaxSeats)
 				{
 					return Finish("Invalid Seat Count");
 				}
@@ -173,7 +173,7 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 					}, tx);
 					var now = CustomerBookingRules.Now;
 					if (!CustomerBookingRules.TryReadSlotTime(slotTime, out var startsAt)
-						|| (date.Date == now.Date && startsAt < now.TimeOfDay))
+						|| (date.Date == now.Date && CustomerBookingRules.HasPassed(startsAt, now.TimeOfDay)))
 					{
 						return Finish("Invalid Time");
 					}
@@ -351,6 +351,13 @@ public sealed class CustomerReservationStore(IConfiguration configuration)
 				}, tx) != 1)
 				{
 					return Finish("Cart Empty");
+				}
+				// A booking for two people needs a service for each of them.
+				int seats = ReadBooking(db, tx, customer).SeatCount;
+				if (seats > 1
+					&& db.ExecuteScalar<int>("SELECT COUNT(*) FROM dbo.HairCut_Item_Customer_Bill_Primary WHERE UniqueBillID=@bill AND Created_By=@customer;", new { bill, customer }, tx) != seats)
+				{
+					return Finish("Cart Incomplete");
 				}
 				// A salon whose owner has asked to delete the account takes no new bookings.
 				if (SalonServiceRules.IsClosing(db, tx, reservationDraft.SalonMasterID))

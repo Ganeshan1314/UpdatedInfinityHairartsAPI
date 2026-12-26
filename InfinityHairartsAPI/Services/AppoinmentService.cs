@@ -537,8 +537,8 @@ namespace InfinityHairartsAPI.Services
         // Confirmed booking info (haircut item name, date/time) survives even after the
         // session cart is cleared, since it is looked up by UniqueBillID rather than the live cart.
         // Cancels one of this customer's own upcoming bookings. Returns "Cancelled", "TooLate" (the visit
-        // is inside the cut-off, 60 minutes unless BookingCancellation:MinutesBefore says otherwise),
-        // "NotFound", "Session Expired" or "Error".
+        // has already started, or is inside the cut-off set by BookingCancellation:MinutesBefore, which is
+        // 0 by default: a booking can be cancelled until its time starts), "NotFound", "Session Expired" or "Error".
         public string cancelCustomerBooking(Guid bookingId)
         {
             try
@@ -546,7 +546,7 @@ namespace InfinityHairartsAPI.Services
                 Guid CustomerID = getSessionvalueCustomerID();
                 if (CustomerID == Guid.Empty) return "Session Expired";
                 if (bookingId == Guid.Empty) return "NotFound";
-                var minutes = _configuration.GetValue("BookingCancellation:MinutesBefore", 60);
+                var minutes = _configuration.GetValue("BookingCancellation:MinutesBefore", 0);
                 using var db = DBConnection();
                 var result = db.QuerySingle<string>("dbo.CancelCustomerBooking", new
                 {
@@ -1065,7 +1065,7 @@ namespace InfinityHairartsAPI.Services
                             DT.Rows[i]["EnableDisable"] = "Disable";
                             continue;
                         }
-                        if (currentTime > FullTiming && TodayBooking == "Not Completed")
+                        if (CustomerBookingRules.HasPassed(FullTiming, currentTime) && TodayBooking == "Not Completed")
                         {
                             DT.Rows[i]["EnableDisable"] = "Disable";
                         }
@@ -1113,6 +1113,7 @@ namespace InfinityHairartsAPI.Services
                     var seatReader = con.ExecuteReader("checkcustomerIDSeatBookingDetails", seatParameter, commandType: CommandType.StoredProcedure, commandTimeout: 0);
                     DTSeatBookingDetails = new DataTable();
                     DTSeatBookingDetails.Load(seatReader);
+                    DTSeatBookingDetails = NewestOpenBooking(DTSeatBookingDetails);
                     if (DTSeatBookingDetails.Rows.Count > 0)
                     {
                         SeatBookingDetailsCount = Convert.ToInt32(DTSeatBookingDetails.Rows[0]["SeatCount"]);
@@ -1248,6 +1249,27 @@ namespace InfinityHairartsAPI.Services
 
             return Tuple.Create(Message, list, SeatBookingDetailsCount, listSelectedTimeAllocation, listDateValues);
         }
+        // A cancelled booking goes back to the open status, so a customer can have several open rows. The
+        // newest is the booking in use; the rest are left alone. Without this the app and the server could
+        // each pick a different row, and a service was added to a booking other than the one being reviewed.
+        private DataTable NewestOpenBooking(DataTable open)
+        {
+            if (open.Rows.Count < 2 || !open.Columns.Contains("SeatBookingDetailsID")) return open;
+            var ids = open.AsEnumerable().Select(row => Guid.Parse(row["SeatBookingDetailsID"].ToString()!)).ToArray();
+            Guid? newest;
+            using (var db = DBConnection())
+            {
+                newest = db.QueryFirstOrDefault<Guid?>(
+                    "SELECT TOP(1) SeatBookingDetailsID FROM dbo.SeatBookingDetails WHERE SeatBookingDetailsID IN @ids ORDER BY CreatedOn DESC, SeatBookingDetailsID",
+                    new { ids });
+            }
+            if (newest is null) return open;
+            var only = open.Clone();
+            foreach (var row in open.AsEnumerable().Where(row => Guid.Parse(row["SeatBookingDetailsID"].ToString()!) == newest.Value))
+                only.ImportRow(row);
+            return only;
+        }
+
         public Tuple<string, int, List<Dictionary<string, object>>, List<string>> insertupdateSeatBookingDetails(int SeatCount, DateTime BookingDate, Guid SalonMasterID)
         {
             List<Dictionary<string, object>> list = new List<Dictionary<string, object>>();
@@ -1293,6 +1315,7 @@ namespace InfinityHairartsAPI.Services
                         var Reader = con.ExecuteReader("checkcustomerIDSeatBookingDetails", Parameter, commandType: CommandType.StoredProcedure, commandTimeout: 0);
                         DTSeatBookingDetails = new DataTable();
                         DTSeatBookingDetails.Load(Reader);
+                        DTSeatBookingDetails = NewestOpenBooking(DTSeatBookingDetails);
                     }
                     if (DTSeatBookingDetails.Rows.Count == 0)
                     {
