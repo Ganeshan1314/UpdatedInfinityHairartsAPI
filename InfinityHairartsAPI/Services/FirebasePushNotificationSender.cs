@@ -112,6 +112,91 @@ public sealed class FirebasePushNotificationSender : IOwnerBookingPushSender
 
     private const string ReminderTitle = "Appointment reminder";
 
+    /// <summary>
+    /// Starts the countdown card on an iPhone (iOS 17.2 and later). The names and fields match
+    /// ReminderActivityAttributes in the customer app. It has no sound: the reminder itself sounds.
+    /// </summary>
+    public static Message ReminderActivityStartMessage(
+        BookingReminderCandidate reminder,
+        LiveActivityDevice device,
+        DateTimeOffset appointmentStart,
+        DateTimeOffset now) =>
+        ActivityMessage(
+            device.DeviceToken,
+            device.StartToken,
+            appointmentStart,
+            new Dictionary<string, object>
+            {
+                ["timestamp"] = now.ToUnixTimeSeconds(),
+                ["event"] = "start",
+                ["content-state"] = new Dictionary<string, object> { ["startsAt"] = appointmentStart.ToUnixTimeSeconds() },
+                ["attributes-type"] = "ReminderActivityAttributes",
+                ["attributes"] = new Dictionary<string, object>
+                {
+                    ["bookingId"] = reminder.SeatBookingDetailsID.ToString("D"),
+                    ["salonName"] = reminder.SalonName?.Trim() ?? "",
+                    ["remindedAt"] = now.ToUnixTimeSeconds()
+                },
+                ["stale-date"] = appointmentStart.ToUnixTimeSeconds()
+            },
+            new ApsAlert { Title = ReminderTitle, Body = ReminderMessage(reminder) });
+
+    /// <summary>Takes a countdown card away at once.</summary>
+    public static Message ReminderActivityEndMessage(LiveActivityToEnd activity, DateTimeOffset now) =>
+        ActivityMessage(
+            activity.DeviceToken,
+            activity.ActivityToken,
+            now.AddHours(1),
+            new Dictionary<string, object>
+            {
+                ["timestamp"] = now.ToUnixTimeSeconds(),
+                ["event"] = "end",
+                ["content-state"] = new Dictionary<string, object> { ["startsAt"] = now.ToUnixTimeSeconds() },
+                ["dismissal-date"] = now.ToUnixTimeSeconds()
+            },
+            alert: null);
+
+    private static Message ActivityMessage(
+        string deviceToken,
+        string activityToken,
+        DateTimeOffset expires,
+        Dictionary<string, object> aps,
+        ApsAlert? alert) =>
+        new()
+        {
+            Token = deviceToken,
+            Apns = new ApnsConfig
+            {
+                LiveActivityToken = activityToken,
+                Headers = new Dictionary<string, string>
+                {
+                    ["apns-priority"] = "10",
+                    ["apns-expiration"] = expires.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
+                },
+                Aps = new Aps { Alert = alert, CustomData = aps }
+            }
+        };
+
+    /// <summary>
+    /// Returns one error for each message Firebase refused. A refusal is about the countdown, so it
+    /// never switches off the phone's ordinary notification token.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> SendLiveActivitiesAsync(
+        IReadOnlyList<Message> messages,
+        CancellationToken cancellationToken)
+    {
+        if (_messaging is null)
+        {
+            throw new InvalidOperationException("Firebase messaging is not configured on the API server.");
+        }
+
+        var response = await _messaging.SendEachAsync(messages, cancellationToken);
+        return response.Responses
+            .Where(item => !item.IsSuccess)
+            .Select(item => item.Exception?.Message ?? "Firebase rejected a countdown.")
+            .ToList();
+    }
+
     private static string ReminderTag(BookingReminderCandidate reminder) => $"booking-{reminder.SeatBookingDetailsID:D}";
 
     private static Dictionary<string, string> ReminderData(BookingReminderCandidate reminder, string type) => new()

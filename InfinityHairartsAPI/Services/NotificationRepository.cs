@@ -14,6 +14,21 @@ public sealed class BookingReminderCandidate
     public string SalonName { get; set; } = "";
 }
 
+/// <summary>An iPhone that can have a reminder countdown started on it.</summary>
+public sealed class LiveActivityDevice
+{
+    public string DeviceToken { get; set; } = "";
+    public string StartToken { get; set; } = "";
+}
+
+/// <summary>A countdown on a phone that is due to be taken away.</summary>
+public sealed class LiveActivityToEnd
+{
+    public Guid SeatBookingDetailsID { get; set; }
+    public string DeviceToken { get; set; } = "";
+    public string ActivityToken { get; set; } = "";
+}
+
 public sealed class NotificationRepository
 {
     private readonly string _connectionString;
@@ -181,6 +196,74 @@ public sealed class NotificationRepository
         await connection.ExecuteAsync(new CommandDefinition(
             "dbo.deactivateCustomerPushDevices",
             parameters,
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken));
+    }
+
+    public async Task SetLiveActivityStartTokenAsync(
+        Guid customerId,
+        string deviceToken,
+        string? startToken,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await connection.ExecuteAsync(new CommandDefinition(
+            "dbo.setCustomerLiveActivityStartToken",
+            new { CustomerID = customerId, DeviceToken = deviceToken, StartToken = startToken },
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken));
+    }
+
+    public async Task<IReadOnlyList<LiveActivityDevice>> GetLiveActivityDevicesAsync(
+        Guid customerId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var devices = await connection.QueryAsync<LiveActivityDevice>(new CommandDefinition(
+            "dbo.getCustomerLiveActivityDevices",
+            new { CustomerID = customerId },
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken));
+        return devices.AsList();
+    }
+
+    /// <summary>False when the start token does not belong to the booking's customer.</summary>
+    public async Task<bool> SaveLiveActivityAsync(
+        string startToken,
+        Guid bookingId,
+        string activityToken,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+            "dbo.saveCustomerLiveActivity",
+            new { StartToken = startToken, SeatBookingDetailsID = bookingId, ActivityToken = activityToken },
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken)) == 1;
+    }
+
+    public async Task<IReadOnlyList<LiveActivityToEnd>> GetLiveActivitiesToEndAsync(
+        DateTime nowLocal,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var ending = await connection.QueryAsync<LiveActivityToEnd>(new CommandDefinition(
+            "dbo.getLiveActivitiesToEnd",
+            new { NowLocal = nowLocal },
+            commandType: CommandType.StoredProcedure,
+            cancellationToken: cancellationToken));
+        return ending.AsList();
+    }
+
+    public async Task RemoveLiveActivityAsync(
+        Guid bookingId,
+        string deviceToken,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await connection.ExecuteAsync(new CommandDefinition(
+            "dbo.removeCustomerLiveActivity",
+            new { SeatBookingDetailsID = bookingId, DeviceToken = deviceToken },
             commandType: CommandType.StoredProcedure,
             cancellationToken: cancellationToken));
     }

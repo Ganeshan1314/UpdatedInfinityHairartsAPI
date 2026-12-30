@@ -1,3 +1,4 @@
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Options;
 
 namespace InfinityHairartsAPI.Services;
@@ -55,6 +56,7 @@ public sealed class BookingReminderWorker : BackgroundService
     private readonly ILogger<BookingReminderWorker> _logger;
     private readonly TimeZoneInfo _timeZone;
     private readonly ReminderRedraws _redraws = new();
+    private bool _countdownSqlMissing;
 
     public BookingReminderWorker(
         NotificationRepository repository,
@@ -101,6 +103,8 @@ public sealed class BookingReminderWorker : BackgroundService
                 {
                     await RedrawReminderAsync(reminder, stoppingToken);
                 }
+
+                await EndCountdownsAsync(nowLocal, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -149,6 +153,7 @@ public sealed class BookingReminderWorker : BackgroundService
                     "Sent booking reminder for {BookingId} to {DeviceCount} device(s).",
                     reminder.SeatBookingDetailsID,
                     result.SuccessCount);
+                await StartCountdownAsync(reminder, nowUtc, cancellationToken);
                 return;
             }
 
@@ -161,6 +166,70 @@ public sealed class BookingReminderWorker : BackgroundService
         {
             await _repository.MarkFailedAsync(reminder, nowUtc, exception.Message, cancellationToken);
             _logger.LogError(exception, "Could not send booking reminder for {BookingId}.", reminder.SeatBookingDetailsID);
+        }
+    }
+
+    // The iPhone countdown is extra to the reminder, so nothing here may fail the reminder.
+    private async Task StartCountdownAsync(
+        BookingReminderCandidate reminder,
+        DateTime nowUtc,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var devices = await _repository.GetLiveActivityDevicesAsync(reminder.CustomerID, cancellationToken);
+            if (devices.Count == 0) return;
+            var local = DateTime.SpecifyKind(reminder.AppointmentStartLocal, DateTimeKind.Unspecified);
+            var start = new DateTimeOffset(local, _timeZone.GetUtcOffset(local));
+            var now = new DateTimeOffset(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc));
+            var errors = await _sender.SendLiveActivitiesAsync(
+                devices.Select(device => FirebasePushNotificationSender.ReminderActivityStartMessage(reminder, device, start, now)).ToList(),
+                cancellationToken);
+            if (errors.Count > 0)
+            {
+                _logger.LogWarning("Could not start the countdown for {BookingId}: {Errors}",
+                    reminder.SeatBookingDetailsID, string.Join(" | ", errors));
+            }
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(exception, "Could not start the countdown for {BookingId}.", reminder.SeatBookingDetailsID);
+        }
+    }
+
+    private async Task EndCountdownsAsync(DateTime nowLocal, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var ending = await _repository.GetLiveActivitiesToEndAsync(nowLocal, cancellationToken);
+            if (ending.Count == 0) return;
+            var now = DateTimeOffset.UtcNow;
+            var errors = await _sender.SendLiveActivitiesAsync(
+                ending.Select(activity => FirebasePushNotificationSender.ReminderActivityEndMessage(activity, now)).ToList(),
+                cancellationToken);
+            if (errors.Count > 0)
+            {
+                _logger.LogWarning("Could not end some countdowns: {Errors}", string.Join(" | ", errors));
+            }
+
+            // A refused one would be refused again, so each is tried once.
+            foreach (var activity in ending)
+            {
+                await _repository.RemoveLiveActivityAsync(activity.SeatBookingDetailsID, activity.DeviceToken, cancellationToken);
+            }
+        }
+        // 2812: ReminderLiveActivity.sql has not been run; say so once rather than every minute.
+        catch (SqlException exception) when (exception.Number == 2812)
+        {
+            if (!_countdownSqlMissing)
+            {
+                _logger.LogWarning("The iPhone countdown is off until ReminderLiveActivity.sql is run.");
+            }
+            _countdownSqlMissing = true;
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(exception, "Could not end the countdowns that are due.");
         }
     }
 
